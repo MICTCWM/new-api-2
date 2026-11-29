@@ -21,8 +21,9 @@ const (
 	connectionOutputCountInterval = 100 * time.Millisecond
 	// The live cadence keeps a short history of real 100ms token deltas for the
 	// status animation, so the bars follow upstream bursts instead of a synthetic
-	// evenly-spread rate.
-	connectionOutputCadenceBuckets  = 12
+	// evenly-spread rate. 24 buckets keep one bar per bucket while doubling the
+	// visible window to 2.4s; narrower bars keep the strip's footprint unchanged.
+	connectionOutputCadenceBuckets  = 24
 	connectionOutputCadenceBucketMS = 100
 )
 
@@ -271,7 +272,7 @@ func (record *connectionRecord) recordOutputCadence(delta, nowMS int64) {
 	record.outputCadence[len(record.outputCadence)-1] += delta
 }
 
-// outputCadenceAt returns the last 12 real 100ms token buckets, oldest first.
+// outputCadenceAt returns the last 24 real 100ms token buckets, oldest first.
 // Buckets with no output stay zero, so a pause is visible instead of stretched.
 func (record *connectionRecord) outputCadenceAt(nowMS int64) []int64 {
 	record.cadenceMu.Lock()

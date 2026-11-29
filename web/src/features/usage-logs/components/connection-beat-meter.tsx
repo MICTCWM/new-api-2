@@ -9,7 +9,9 @@ import type { ConnectionState } from '../types'
 // One bar per tick. When the backend sends real 100ms cadence buckets, the
 // strip is a true short history of upstream token bursts; without cadence it
 // falls back to spreading each poll delta over the next interval.
-const BAR_COUNT = 12
+// 24 bars at 1px + 1px gap keep the same ~47px footprint as the old 12 bars,
+// but halve the step width so the wave reads as continuous rather than chunky.
+const BAR_COUNT = 24
 const TICK_MS = 50
 /** The delta reported by one progress poll is spread over this interval. */
 const REFILL_MS = 500
@@ -54,13 +56,13 @@ function cadenceBarHeight(tokens: number): number {
  * scales from the bottom; height animation would relayout every bar on every
  * row, which is what made a full mobile list stutter. Heights are written as
  * sub-pixel scale factors so the easing is visible at every frame instead of
- * quantising into twelve 1px steps.
+ * quantising into 1px steps.
  */
 function paintBarHeight(bar: HTMLSpanElement, height: number) {
   const clamped = Math.max(2, Math.min(BAR_TRACK_PX, height))
   const scale = clamped / BAR_TRACK_PX
   // Sub-quarter-pixel moves are invisible; skipping them keeps the frame loop
-  // from writing twelve transforms per row on every single frame.
+  // from writing one transform per bar on every single frame.
   if (bar.dataset.scale) {
     const painted = Number(bar.dataset.scale)
     if (Math.abs(painted - scale) < 0.002) return
@@ -137,7 +139,7 @@ export function ConnectionBeatMeter(props: ConnectionBeatMeterProps) {
   const cadenceKey = hasCadence ? cadence.slice(-BAR_COUNT).join(',') : ''
 
   // Stable per-index ref callbacks: an inline arrow would be a fresh function on
-  // every 150ms poll, and React would detach and re-attach all twelve refs on
+  // every 150ms poll, and React would detach and re-attach every bar ref on
   // each re-render of every live row.
   const barRefSetters = useMemo(
     () =>
@@ -200,7 +202,7 @@ export function ConnectionBeatMeter(props: ConnectionBeatMeterProps) {
         levels[index] = next
       }
       // Repaint at ~30fps: the bars glide at a rate the eye reads as continuous,
-      // but twenty live rows stop writing twelve transforms on every single
+      // but twenty live rows stop writing one transform per bar on every single
       // frame, which is what starves the compositor on a long mobile list.
       if (!unsettled) {
         // Settling must land on the exact target, even if the last tick was
@@ -267,7 +269,7 @@ export function ConnectionBeatMeter(props: ConnectionBeatMeterProps) {
       data-slot='connection-beat-meter'
       data-scan={waiting ? '1' : '0'}
       data-cadence={hasCadence ? '1' : '0'}
-      className='connection-beat flex h-3.5 items-end gap-[2px]'
+      className='connection-beat flex h-3.5 items-end gap-px'
       aria-hidden='true'
     >
       {BAR_INDEXES.map((index) => (
@@ -275,7 +277,7 @@ export function ConnectionBeatMeter(props: ConnectionBeatMeterProps) {
           key={index}
           ref={barRefSetters[index]}
           className={cn(
-            'connection-beat-bar w-0.5 rounded-full',
+            'connection-beat-bar w-px rounded-full',
             dotColorMap[props.tone]
           )}
         />

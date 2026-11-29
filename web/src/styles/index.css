@@ -744,7 +744,8 @@ For commercial licensing, please contact support@quantumnous.com
 .connection-beat[data-scan='1'] .connection-beat-bar {
   transform: scaleY(0.2143) !important;
   animation: connection-beat-crawl 1.6s linear infinite;
-  animation-delay: calc(var(--beat-i) * 100ms);
+  /* 24 bars × 50ms keeps the same ~1.2s sweep as the old 12 × 100ms strip. */
+  animation-delay: calc(var(--beat-i) * 50ms);
 }
 
 @keyframes connection-beat-crawl {

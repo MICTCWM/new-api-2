@@ -8,8 +8,12 @@ import { ConnectionBeatMeter } from '../connection-beat-meter'
 
 const METER_SELECTOR = '[data-slot="connection-beat-meter"]'
 const TICK_MS = 50
-const BAR_COUNT = 12
+const BAR_COUNT = 24
 const LAST_BAR = BAR_COUNT - 1
+
+function doubled<T>(values: T[]): T[] {
+  return [...values, ...values]
+}
 
 function bars(container: HTMLElement): HTMLSpanElement[] {
   return [
@@ -168,25 +172,27 @@ describe('connection beat meter', () => {
   })
 
   test('draws real 100ms cadence buckets instead of a synthetic even rate', () => {
-    const cadence = [0, 0, 1, 3, 0, 2, 0, 4, 0, 1, 0, 2]
+    const cadence = doubled([0, 0, 1, 3, 0, 2, 0, 4, 0, 1, 0, 2])
     const { container } = render(
       <ConnectionBeatMeter {...meterProps({ tokens: 100, cadence })} />
     )
 
-    expect(bars(container).map((bar) => bar.dataset.height)).toEqual([
-      '2px',
-      '2px',
-      '4px',
-      '6px',
-      '2px',
-      '5px',
-      '2px',
-      '7px',
-      '2px',
-      '4px',
-      '2px',
-      '5px',
-    ])
+    expect(bars(container).map((bar) => bar.dataset.height)).toEqual(
+      doubled([
+        '2px',
+        '2px',
+        '4px',
+        '6px',
+        '2px',
+        '5px',
+        '2px',
+        '7px',
+        '2px',
+        '4px',
+        '2px',
+        '5px',
+      ])
+    )
     expect(
       container.querySelector(METER_SELECTOR)?.getAttribute('data-scan')
     ).toBe('0')
@@ -205,25 +211,27 @@ describe('connection beat meter', () => {
   })
 
   test('keeps intermediate cadence rates between idle and full height', () => {
-    const cadence = [0, 6, 0, 12, 0, 24, 0, 48, 0, 0, 0, 0]
+    const cadence = doubled([0, 6, 0, 12, 0, 24, 0, 48, 0, 0, 0, 0])
     const { container } = render(
       <ConnectionBeatMeter {...meterProps({ tokens: 100, cadence })} />
     )
 
-    expect(bars(container).map((bar) => bar.dataset.height)).toEqual([
-      '2px',
-      '8px',
-      '2px',
-      '10px',
-      '2px',
-      '12px',
-      '2px',
-      '14px',
-      '2px',
-      '2px',
-      '2px',
-      '2px',
-    ])
+    expect(bars(container).map((bar) => bar.dataset.height)).toEqual(
+      doubled([
+        '2px',
+        '8px',
+        '2px',
+        '10px',
+        '2px',
+        '12px',
+        '2px',
+        '14px',
+        '2px',
+        '2px',
+        '2px',
+        '2px',
+      ])
+    )
   })
 
   test('retargets a new cadence window immediately for compositor easing', () => {
