@@ -5379,6 +5379,7 @@
     "Upload or reference a local configuration file.": "Загрузить или сослаться на локальный файл конфигурации.",
     "Upload photo": "Загрузить фото",
     "Upscale": "Увеличение",
+    "Предварительное подключение к источнику": "Поддерживает небольшой пул готовых TCP/TLS-соединений с источником; пустой или устаревший пул переходит к обычному подключению",
     "Upstream": "Источник",
     "Upstream Cost": "Стоимость у провайдера",
     "Upstream did not return quota data.": "Upstream did not return quota data.",

@@ -5379,6 +5379,7 @@
     "Upload or reference a local configuration file.": "Upload or reference a local configuration file.",
     "Upload photo": "Upload photo",
     "Upscale": "Upscale",
+    "Upstream Connection Prewarm": "Keep a small pool of TCP/TLS-ready connections to the upstream origin; empty or stale pools fall back to a normal dial",
     "Upstream": "Upstream",
     "Upstream Cost": "Upstream Cost",
     "Upstream did not return quota data.": "Upstream did not return quota data.",

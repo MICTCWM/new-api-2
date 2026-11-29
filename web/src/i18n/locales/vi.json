@@ -5379,6 +5379,7 @@
     "Upload or reference a local configuration file.": "Tải lên hoặc tham chiếu tệp cấu hình cục bộ.",
     "Upload photo": "Tải ảnh lên",
     "Upscale": "Phóng to",
+    "Làm nóng kết nối thượng nguồn": "Duy trì một lượng nhỏ kết nối TCP/TLS đã sẵn sàng tới thượng nguồn; pool trống hoặc cũ sẽ tự động quay về kết nối thường",
     "Upstream": "Thượng nguồn",
     "Upstream Cost": "Chi phí upstream",
     "Upstream did not return quota data.": "Upstream did not return quota data.",

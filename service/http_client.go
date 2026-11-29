@@ -333,11 +333,13 @@ func newHTTPClientFromTransportFactory(policy HTTPTransportPolicy, factory func(
 	if policy.Protocol == dto.HTTPProtocolHTTP1 || policy.Shards == 1 {
 		transport := factory()
 		applyHTTPTransportPolicy(transport, policy)
+		applyConnectionPrewarm(transport, policy)
 		return newRelayHTTPClient(transport)
 	}
 	shardedFactory := func() *http.Transport {
 		transport := factory()
 		applyHTTPTransportPolicy(transport, policy)
+		applyConnectionPrewarm(transport, policy)
 		return transport
 	}
 	return newRelayHTTPClient(newShardedRoundTripper(policy, shardedFactory))
@@ -375,6 +377,12 @@ func GetHttpClientWithProxy(rawProxyURL string) (*http.Client, error) {
 func GetHttpClientWithProxySettings(rawProxyURL string, settings dto.ChannelSettings) (*http.Client, error) {
 	policy := NormalizeHTTPTransportPolicy(settings)
 	trimmedProxyURL := strings.TrimSpace(rawProxyURL)
+	if trimmedProxyURL != "" {
+		// A proxy owns the dial path (and HTTPS CONNECT/TLS is performed by
+		// net/http after the CONNECT), so direct upstream connection prewarm
+		// cannot be applied without changing proxy semantics.
+		policy.Prewarm = false
+	}
 
 	if trimmedProxyURL == "" {
 		return getOrCreateDirectClient(policy)

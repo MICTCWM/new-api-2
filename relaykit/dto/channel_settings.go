@@ -18,9 +18,14 @@ type ChannelSettings struct {
 	// GzipEnabled compresses JSON relay request bodies before sending them
 	// upstream. If the compressed body is not smaller, or the upstream rejects
 	// it, the original JSON body is sent instead.
-	GzipEnabled          bool   `json:"gzip_enabled,omitempty"`
-	SystemPrompt         string `json:"system_prompt,omitempty"`
-	SystemPromptOverride bool   `json:"system_prompt_override,omitempty"`
+	GzipEnabled bool `json:"gzip_enabled,omitempty"`
+	// UpstreamConnectionPrewarmEnabled keeps a small number of already
+	// TCP/TLS-handshaken connections to the channel's upstream origin. A
+	// request takes one connection and the pool refills in the background.
+	// Empty pools fall back to a normal dial without blocking or failing.
+	UpstreamConnectionPrewarmEnabled bool   `json:"upstream_connection_prewarm_enabled,omitempty"`
+	SystemPrompt                     string `json:"system_prompt,omitempty"`
+	SystemPromptOverride             bool   `json:"system_prompt_override,omitempty"`
 	// HTTPProtocol controls outbound HTTP version negotiation for this channel.
 	// Accepted values: "", "auto" (default), "http1".
 	HTTPProtocol string `json:"http_protocol,omitempty"`

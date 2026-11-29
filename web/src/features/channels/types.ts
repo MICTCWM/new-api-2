@@ -75,6 +75,7 @@ export interface ChannelSettings {
   proxy?: string
   pass_through_body_enabled?: boolean
   gzip_enabled?: boolean
+  upstream_connection_prewarm_enabled?: boolean
   system_prompt?: string
   system_prompt_override?: boolean
   http_protocol?: 'auto' | 'http1' | string

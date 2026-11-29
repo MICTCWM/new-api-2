@@ -5379,6 +5379,7 @@
     "Upload or reference a local configuration file.": "上傳或引用本地設定文件。",
     "Upload photo": "上傳相片",
     "Upscale": "放大",
+    "上游連線預熱": "後台維持少量已完成 TCP/TLS 握手的上游連線；連線池為空或失效時自動回退到一般連線",
     "Upstream": "上游",
     "Upstream Cost": "上游扣費",
     "Upstream did not return quota data.": "Upstream did not return quota data.",

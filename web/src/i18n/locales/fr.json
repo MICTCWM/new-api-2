@@ -5379,6 +5379,7 @@
     "Upload or reference a local configuration file.": "Chargez ou référencez un fichier de configuration local.",
     "Upload photo": "Téléverser une photo",
     "Upscale": "Agrandir",
+    "Préchauffage de connexion amont": "Maintient un petit pool de connexions TCP/TLS prêtes vers l'amont ; un pool vide ou obsolète revient à une connexion normale",
     "Upstream": "Amont",
     "Upstream Cost": "Coût amont",
     "Upstream did not return quota data.": "Upstream did not return quota data.",

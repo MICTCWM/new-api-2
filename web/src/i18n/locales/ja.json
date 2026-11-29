@@ -5379,6 +5379,7 @@
     "Upload or reference a local configuration file.": "ローカルの構成ファイルをアップロードまたは参照してください。",
     "Upload photo": "写真をアップロード",
     "Upscale": "アップスケール",
+    "アップストリーム接続の事前確立": "TCP/TLS ハンドシェイク済みの接続を少数維持し、空または無効な場合は通常の接続にフォールバックします",
     "Upstream": "アップストリーム",
     "Upstream Cost": "上流コスト",
     "Upstream did not return quota data.": "Upstream did not return quota data.",

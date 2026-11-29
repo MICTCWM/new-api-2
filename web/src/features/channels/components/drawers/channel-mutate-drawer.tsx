@@ -300,6 +300,7 @@ const SENSITIVE_FORM_FIELDS = [
   'http_protocol',
   'http2_connection_shards',
   'pass_through_body_enabled',
+  'upstream_connection_prewarm_enabled',
   'system_prompt',
   'system_prompt_override',
   'allow_service_tier',
@@ -355,6 +356,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     values.thinking_to_content ||
     values.pass_through_body_enabled ||
     values.gzip_enabled ||
+    values.upstream_connection_prewarm_enabled ||
     values.system_prompt_override ||
     (values.http_protocol && values.http_protocol !== 'auto') ||
     (values.http2_connection_shards != null &&
@@ -812,6 +814,9 @@ export function ChannelMutateDrawer({
   const currentThinkingToContent = form.watch('thinking_to_content')
   const currentPassThroughBodyEnabled = form.watch('pass_through_body_enabled')
   const currentGzipEnabled = form.watch('gzip_enabled')
+  const currentUpstreamConnectionPrewarmEnabled = form.watch(
+    'upstream_connection_prewarm_enabled'
+  )
   const currentDisableTaskPollingSleep = form.watch(
     'disable_task_polling_sleep'
   )
@@ -1140,6 +1145,7 @@ export function ChannelMutateDrawer({
     currentThinkingToContent ||
     currentPassThroughBodyEnabled ||
     currentGzipEnabled ||
+    currentUpstreamConnectionPrewarmEnabled ||
     currentDisableTaskPollingSleep ||
     currentStationCacheEnabled ||
     currentVideoFrameExtractionEnabled ||
@@ -5065,6 +5071,31 @@ export function ChannelMutateDrawer({
                                       <FormDescription>
                                         {t(
                                           'Compress JSON request bodies; fall back to the original JSON when compression is not smaller or the upstream rejects it'
+                                        )}
+                                      </FormDescription>
+                                    </div>
+                                    <FormControl>
+                                      <Switch
+                                        checked={field.value}
+                                        onCheckedChange={field.onChange}
+                                      />
+                                    </FormControl>
+                                  </FormItem>
+                                )}
+                              />
+
+                              <FormField
+                                control={form.control}
+                                name='upstream_connection_prewarm_enabled'
+                                render={({ field }) => (
+                                  <FormItem className='flex items-center justify-between px-4 py-3'>
+                                    <div className='space-y-0.5'>
+                                      <FormLabel>
+                                        {t('Upstream Connection Prewarm')}
+                                      </FormLabel>
+                                      <FormDescription>
+                                        {t(
+                                          'Keep a small pool of TCP/TLS-ready connections to the upstream origin; empty or stale pools fall back to a normal dial'
                                         )}
                                       </FormDescription>
                                     </div>
