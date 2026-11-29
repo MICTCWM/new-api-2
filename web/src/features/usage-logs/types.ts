@@ -498,7 +498,7 @@ export interface ConnectionLogItem {
   /** Streamed estimates while active; final upstream usage after settlement. */
   output_tokens: number | null
   /**
-   * Real output-token delta per 100ms bucket, oldest first (12 buckets).
+   * Real output-token delta per 100ms bucket, oldest first (24 buckets).
    * Present for active streams only; drives the live cadence bars.
    */
   output_cadence?: number[]
