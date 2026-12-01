@@ -151,6 +151,17 @@ func getResponseRewriter(c *gin.Context) *ResponseRewriter {
 	return rewriter
 }
 
+// streamChunkEventName recovers the SSE event name for a sanitized frame that
+// has no protocol rewriter. Claude and Responses frames carry it in "type";
+// Chat chunks must stay on the default data-only event.
+func streamChunkEventName(data string) string {
+	object := gjson.Get(data, "object").String()
+	if object == "chat.completion" || object == "chat.completion.chunk" {
+		return ""
+	}
+	return gjson.Get(data, "type").String()
+}
+
 // RewriteStreamChunk rewrites one already-converted streaming chunk. handled
 // reports whether the outbound payload is owned by this hook: when true the
 // caller must write exactly the returned frames (which may include a flushed
@@ -184,7 +195,7 @@ func RewriteStreamChunk(c *gin.Context, data string) ([]ResponseRewriteFrame, bo
 	rewriter := getResponseRewriter(c)
 	if rewriter == nil {
 		if owned || hideThinking {
-			return []ResponseRewriteFrame{{JSON: data}}, true
+			return []ResponseRewriteFrame{{JSON: data, Event: streamChunkEventName(data)}}, true
 		}
 		return nil, false
 	}
@@ -202,7 +213,7 @@ func RewriteStreamChunk(c *gin.Context, data string) ([]ResponseRewriteFrame, bo
 		// payload: emit the stripped frame so the caller never writes the original
 		// internal-field or reasoning-bearing bytes back to the client.
 		if owned || hideThinking {
-			return []ResponseRewriteFrame{{JSON: data}}, true
+			return []ResponseRewriteFrame{{JSON: data, Event: streamChunkEventName(data)}}, true
 		}
 		return nil, false
 	}

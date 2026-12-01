@@ -97,7 +97,7 @@ const caseCUpstreamResponse = `{
 
 func requireNoInternalKeys(t *testing.T, data string) {
 	t.Helper()
-	_, found := findInternalKeyPath(gjson.Parse(data), "", true)
+	_, found := findInternalKeyPath(gjson.Parse(data), "", responseProtocolOpenAIChat)
 	require.False(t, found, "an internal key survived: %s", data)
 }
 
@@ -187,6 +187,65 @@ func TestSanitizeKeepsClaudeCacheCountersForClaudeBodies(t *testing.T) {
 	require.False(t, gjson.Get(out, "usage.provider").Exists())
 }
 
+func TestSanitizeClaudeDerivedOpenAIChatUsage(t *testing.T) {
+	body := `{
+      "id": "msg_fixed",
+      "object": "chat.completion",
+      "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"}, "finish_reason": "stop"}],
+      "usage": {
+        "prompt_tokens": 15,
+        "completion_tokens": 5,
+        "total_tokens": 20,
+        "usage_semantic": "openai",
+        "usage_source": "anthropic",
+        "billing_usage": {
+          "source": "claude_messages",
+          "semantic": "anthropic",
+          "claude_usage": {
+            "input_tokens": 10,
+            "output_tokens": 5,
+            "claude_cache_creation_5_m_tokens": 2,
+            "claude_cache_creation_1_h_tokens": 0
+          }
+        },
+        "prompt_tokens_details": {
+          "cached_tokens": 3,
+          "cached_creation_tokens": 2,
+          "cache_write_tokens": 2
+        },
+        "completion_tokens_details": {"reasoning_tokens": 0},
+        "input_tokens": 15,
+        "output_tokens": 0,
+        "input_tokens_details": null,
+        "claude_cache_creation_5_m_tokens": 2,
+        "claude_cache_creation_1_h_tokens": 0
+      }
+    }`
+
+	out, changed := sanitizeInternalResponseFields(body)
+	require.True(t, changed)
+	require.Equal(t, "chat.completion", gjson.Get(out, "object").String())
+	require.Equal(t, float64(15), gjson.Get(out, "usage.prompt_tokens").Float())
+	require.Equal(t, float64(5), gjson.Get(out, "usage.completion_tokens").Float())
+	require.Equal(t, float64(20), gjson.Get(out, "usage.total_tokens").Float())
+	require.Equal(t, float64(3), gjson.Get(out, "usage.prompt_tokens_details.cached_tokens").Float())
+	require.Equal(t, float64(2), gjson.Get(out, "usage.prompt_tokens_details.cached_creation_tokens").Float())
+	require.Equal(t, float64(2), gjson.Get(out, "usage.prompt_tokens_details.cache_write_tokens").Float())
+
+	for _, key := range []string{
+		"usage.usage_semantic",
+		"usage.usage_source",
+		"usage.billing_usage",
+		"usage.input_tokens",
+		"usage.output_tokens",
+		"usage.input_tokens_details",
+		"usage.claude_cache_creation_5_m_tokens",
+		"usage.claude_cache_creation_1_h_tokens",
+	} {
+		require.False(t, gjson.Get(out, key).Exists(), "internal key survived: %s", key)
+	}
+}
+
 func TestSanitizeAppliesToResponsesProtocol(t *testing.T) {
 	responses := `{"object":"response","output":[{"type":"message","content":[{"type":"output_text","text":"hi"}]}],"usage":{"input_tokens":5,"output_tokens":1,"prompt_cache_miss_tokens":4},"provider":"x"}`
 	out, changed := sanitizeInternalResponseFields(responses)
@@ -224,4 +283,13 @@ func TestRewriteStreamChunkIgnoresNonJSONPayloadAfterStrip(t *testing.T) {
 	frames, handled := RewriteStreamChunk(c, "[DONE]")
 	require.False(t, handled)
 	require.Nil(t, frames)
+}
+
+func TestRewriteStreamChunkKeepsNamedEventAfterSanitize(t *testing.T) {
+	data := `{"type":"response.failed","response":{"object":"response","status":"failed"},"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`
+	frames, handled := RewriteStreamChunk(nil, data)
+	require.True(t, handled)
+	require.Len(t, frames, 1)
+	require.Equal(t, "response.failed", frames[0].Event)
+	require.False(t, gjson.Get(frames[0].JSON, "usage.prompt_tokens").Exists())
 }

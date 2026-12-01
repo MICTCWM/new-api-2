@@ -22,7 +22,7 @@ func TestOpenaiHandlerNonStreamAppliesUpstreamMshCacheHeader(t *testing.T) {
 	assert.Equal(t, 1000, usage.PromptTokensDetails.CachedCreationTokens)
 
 	body := recorder.Body.Bytes()
-	assert.Equal(t, int64(1000), gjson.GetBytes(body, "usage.claude_cache_creation_1_h_tokens").Int())
+	assert.False(t, gjson.GetBytes(body, "usage.claude_cache_creation_1_h_tokens").Exists())
 	assert.Equal(t, int64(1000), gjson.GetBytes(body, "usage.prompt_tokens_details.cached_creation_tokens").Int())
 	// 非 usage 字段不应被整份重编码破坏。
 	assert.Equal(t, "hello", gjson.GetBytes(body, "choices.0.message.content").String())

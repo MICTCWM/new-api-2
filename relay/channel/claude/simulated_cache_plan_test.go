@@ -136,8 +136,8 @@ func TestHandleClaudeResponseDataChatInjectsPlan(t *testing.T) {
 	assert.EqualValues(t, 1000, gjson.Get(body, "usage.prompt_tokens").Int())
 	assert.EqualValues(t, 100, gjson.Get(body, "usage.prompt_tokens_details.cached_tokens").Int())
 	assert.EqualValues(t, 100, gjson.Get(body, "usage.prompt_tokens_details.cache_write_tokens").Int())
-	assert.EqualValues(t, 60, gjson.Get(body, "usage.claude_cache_creation_5_m_tokens").Int())
-	assert.EqualValues(t, 40, gjson.Get(body, "usage.claude_cache_creation_1_h_tokens").Int())
+	assert.False(t, gjson.Get(body, "usage.claude_cache_creation_5_m_tokens").Exists())
+	assert.False(t, gjson.Get(body, "usage.claude_cache_creation_1_h_tokens").Exists())
 	assert.EqualValues(t, 1010, gjson.Get(body, "usage.total_tokens").Int())
 }
 
@@ -236,8 +236,8 @@ func TestHandleStreamFinalResponseChatUsageFrameInjectsPlan(t *testing.T) {
 	assert.EqualValues(t, 1000, gjson.Get(finalData, "usage.prompt_tokens").Int())
 	assert.EqualValues(t, 100, gjson.Get(finalData, "usage.prompt_tokens_details.cached_tokens").Int())
 	assert.EqualValues(t, 100, gjson.Get(finalData, "usage.prompt_tokens_details.cache_write_tokens").Int())
-	assert.EqualValues(t, 60, gjson.Get(finalData, "usage.claude_cache_creation_5_m_tokens").Int())
-	assert.EqualValues(t, 40, gjson.Get(finalData, "usage.claude_cache_creation_1_h_tokens").Int())
+	assert.False(t, gjson.Get(finalData, "usage.claude_cache_creation_5_m_tokens").Exists())
+	assert.False(t, gjson.Get(finalData, "usage.claude_cache_creation_1_h_tokens").Exists())
 }
 
 // C3. Chat 流式（Claude 上游）+ 1h plan：上游 message_delta 只报 5m 时，
@@ -261,6 +261,6 @@ func TestHandleStreamFinalResponseChatDeltaUpstream5mKeepsPlan1h(t *testing.T) {
 	HandleStreamFinalResponse(c, info, claudeInfo)
 	finalData := lastUsageFrame(recorder.Body.String())
 	assert.EqualValues(t, 1362, gjson.Get(finalData, "usage.prompt_tokens_details.cache_write_tokens").Int())
-	assert.EqualValues(t, 0, gjson.Get(finalData, "usage.claude_cache_creation_5_m_tokens").Int())
-	assert.EqualValues(t, 1362, gjson.Get(finalData, "usage.claude_cache_creation_1_h_tokens").Int())
+	assert.False(t, gjson.Get(finalData, "usage.claude_cache_creation_5_m_tokens").Exists())
+	assert.False(t, gjson.Get(finalData, "usage.claude_cache_creation_1_h_tokens").Exists())
 }

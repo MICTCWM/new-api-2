@@ -98,8 +98,8 @@ func TestOpenaiHandlerNonStreamInjectsPlan(t *testing.T) {
 	assert.EqualValues(t, 1010, gjson.Get(body, "usage.total_tokens").Int())
 	assert.EqualValues(t, 100, gjson.Get(body, "usage.prompt_tokens_details.cached_tokens").Int())
 	assert.EqualValues(t, 100, gjson.Get(body, "usage.prompt_tokens_details.cache_write_tokens").Int())
-	assert.EqualValues(t, 60, gjson.Get(body, "usage.claude_cache_creation_5_m_tokens").Int())
-	assert.EqualValues(t, 40, gjson.Get(body, "usage.claude_cache_creation_1_h_tokens").Int())
+	assert.False(t, gjson.Get(body, "usage.claude_cache_creation_5_m_tokens").Exists())
+	assert.False(t, gjson.Get(body, "usage.claude_cache_creation_1_h_tokens").Exists())
 
 	// 未知字段保留。
 	assert.Equal(t, "chatcmpl_1", gjson.Get(body, "id").String())
@@ -171,8 +171,8 @@ func TestOaiStreamHandlerLastFrameInjectsPlan(t *testing.T) {
 	assert.EqualValues(t, 1010, gjson.Get(finalData, "usage.total_tokens").Int())
 	assert.EqualValues(t, 100, gjson.Get(finalData, "usage.prompt_tokens_details.cached_tokens").Int())
 	assert.EqualValues(t, 100, gjson.Get(finalData, "usage.prompt_tokens_details.cache_write_tokens").Int())
-	assert.EqualValues(t, 60, gjson.Get(finalData, "usage.claude_cache_creation_5_m_tokens").Int())
-	assert.EqualValues(t, 40, gjson.Get(finalData, "usage.claude_cache_creation_1_h_tokens").Int())
+	assert.False(t, gjson.Get(finalData, "usage.claude_cache_creation_5_m_tokens").Exists())
+	assert.False(t, gjson.Get(finalData, "usage.claude_cache_creation_1_h_tokens").Exists())
 	assert.Contains(t, body, "data: [DONE]")
 
 	assert.Equal(t, 1000, usage.PromptTokens)
@@ -253,6 +253,6 @@ func TestOaiStreamHandlerNoUpstreamUsageInjectsPlan(t *testing.T) {
 	assert.EqualValues(t, 450, gjson.Get(finalData, "usage.prompt_tokens").Int())
 	assert.EqualValues(t, 0, gjson.Get(finalData, "usage.prompt_tokens_details.cached_tokens").Int())
 	assert.EqualValues(t, 450, gjson.Get(finalData, "usage.prompt_tokens_details.cache_write_tokens").Int())
-	assert.EqualValues(t, 450, gjson.Get(finalData, "usage.claude_cache_creation_5_m_tokens").Int())
-	assert.EqualValues(t, 0, gjson.Get(finalData, "usage.claude_cache_creation_1_h_tokens").Int())
+	assert.False(t, gjson.Get(finalData, "usage.claude_cache_creation_5_m_tokens").Exists())
+	assert.False(t, gjson.Get(finalData, "usage.claude_cache_creation_1_h_tokens").Exists())
 }

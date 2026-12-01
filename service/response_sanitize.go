@@ -15,10 +15,9 @@ import (
 )
 
 // internalResponseKeys are gateway-only fields (billing, channel identity, the
-// operator's own cache counters). They are not part of any OpenAI-compatible
-// schema and must never reach a downstream client. Mirrors INTERNAL_KEY_BLACKLIST
-// in openai-response-sanitizer/sanitize-openai-response.mjs, minus the two
-// counters that are official in the Claude schema (see openAIOnlyInternalKey).
+// operator's own cache counters, Claude split-cache counters and the semantic
+// bookkeeping used by the relay). None of them belongs to a public protocol
+// schema, so they must never reach a downstream client.
 var internalResponseKeys = [...]string{
 	"credit",
 	"provider",
@@ -28,22 +27,72 @@ var internalResponseKeys = [...]string{
 	"completion_thinking_tokens",
 }
 
+// openAIInternalResponseKeys are internal metadata or Claude split-cache
+// counters that must not appear in an OpenAI-compatible payload. They stay
+// untouched in native Claude/Gemini responses, where cache fields have their
+// own protocol shape.
+var openAIInternalResponseKeys = [...]string{
+	"usage_semantic",
+	"usage_source",
+	"billing_usage",
+	"claude_cache_creation_5_m_tokens",
+	"claude_cache_creation_1_h_tokens",
+}
+
+// responseProtocol distinguishes the two OpenAI-compatible response shapes that
+// share the generic Usage struct. Chat Completions uses prompt/completion
+// tokens; Responses uses input/output tokens. Fields from the other shape are
+// internal leakage for this response and must be removed.
+type responseProtocol int
+
+const (
+	responseProtocolOther responseProtocol = iota
+	responseProtocolOpenAIChat
+	responseProtocolOpenAIResponses
+)
+
 // The two cache_* counters are official Claude usage fields, so they are only
-// internal for OpenAI-family payloads. Keyed separately from the base set.
+// internal for OpenAI-family payloads.
 func openAIOnlyInternalKey(key string) bool {
 	return key == "cache_creation_input_tokens" || key == "cache_read_input_tokens"
 }
 
-func isInternalResponseKey(key string, openAIFamily bool) bool {
-	if openAIFamily && openAIOnlyInternalKey(key) {
-		return true
-	}
+// chatOnlyInternalKey drops Responses-shaped usage fields from a Chat
+// Completions payload; they are not part of the Chat Completions schema.
+func chatOnlyInternalKey(key string) bool {
+	return key == "input_tokens" || key == "output_tokens" || key == "input_tokens_details"
+}
+
+// responsesOnlyInternalKey drops Chat-shaped usage fields from a Responses
+// payload; they are not part of the Responses schema.
+func responsesOnlyInternalKey(key string) bool {
+	return key == "prompt_tokens" ||
+		key == "completion_tokens" ||
+		key == "prompt_tokens_details" ||
+		key == "completion_tokens_details"
+}
+
+func isInternalResponseKey(key string, protocol responseProtocol) bool {
 	for _, candidate := range internalResponseKeys {
 		if candidate == key {
 			return true
 		}
 	}
-	return false
+	if protocol == responseProtocolOther {
+		return false
+	}
+	for _, candidate := range openAIInternalResponseKeys {
+		if candidate == key {
+			return true
+		}
+	}
+	if openAIOnlyInternalKey(key) {
+		return true
+	}
+	if protocol == responseProtocolOpenAIChat {
+		return chatOnlyInternalKey(key)
+	}
+	return responsesOnlyInternalKey(key)
 }
 
 // containsInternalResponseKey is a raw-text prefilter: payloads without any
@@ -56,12 +105,43 @@ func containsInternalResponseKey(data []byte) bool {
 			return true
 		}
 	}
-	return bytes.Contains(data, []byte(`"cache_creation_input_tokens"`)) ||
-		bytes.Contains(data, []byte(`"cache_read_input_tokens"`))
+	for _, key := range []string{
+		"usage_semantic",
+		"usage_source",
+		"billing_usage",
+		"claude_cache_creation_5_m_tokens",
+		"claude_cache_creation_1_h_tokens",
+		"cache_creation_input_tokens",
+		"cache_read_input_tokens",
+		"input_tokens",
+		"output_tokens",
+		"input_tokens_details",
+		"prompt_tokens",
+		"completion_tokens",
+		"prompt_tokens_details",
+		"completion_tokens_details",
+	} {
+		if bytes.Contains(data, []byte(`"`+key+`"`)) {
+			return true
+		}
+	}
+	return false
 }
 
-func isOpenAIFamilyResponse(data string) bool {
-	return gjson.Get(data, "choices").IsArray() || gjson.Get(data, "output").IsArray()
+func detectResponseProtocol(data string) responseProtocol {
+	object := gjson.Get(data, "object").String()
+	if gjson.Get(data, "choices").IsArray() ||
+		object == "chat.completion" ||
+		object == "chat.completion.chunk" {
+		return responseProtocolOpenAIChat
+	}
+	if gjson.Get(data, "output").IsArray() ||
+		object == "response" ||
+		gjson.Get(data, "response.output").IsArray() ||
+		gjson.Get(data, "response.object").String() == "response" {
+		return responseProtocolOpenAIResponses
+	}
+	return responseProtocolOther
 }
 
 // sanitizeInternalResponseFields removes every blacklisted key from a JSON
@@ -73,10 +153,10 @@ func sanitizeInternalResponseFields(data string) (string, bool) {
 	if !containsInternalResponseKey([]byte(data)) {
 		return data, false
 	}
-	openAIFamily := isOpenAIFamilyResponse(data)
+	protocol := detectResponseProtocol(data)
 	changed := false
 	for {
-		path, found := findInternalKeyPath(gjson.Parse(data), "", openAIFamily)
+		path, found := findInternalKeyPath(gjson.Parse(data), "", protocol)
 		if !found {
 			break
 		}
@@ -102,7 +182,7 @@ func sanitizeInternalResponseBytes(data []byte) ([]byte, bool) {
 	return common.StringToByteSlice(sanitized), true
 }
 
-func findInternalKeyPath(node gjson.Result, prefix string, openAIFamily bool) (string, bool) {
+func findInternalKeyPath(node gjson.Result, prefix string, protocol responseProtocol) (string, bool) {
 	switch {
 	case node.IsObject():
 		var found string
@@ -110,11 +190,11 @@ func findInternalKeyPath(node gjson.Result, prefix string, openAIFamily bool) (s
 		node.ForEach(func(key gjson.Result, value gjson.Result) bool {
 			name := key.String()
 			path := joinObjectSegment(prefix, name)
-			if isInternalResponseKey(name, openAIFamily) {
+			if isInternalResponseKey(name, protocol) {
 				found, hit = path, true
 				return false
 			}
-			found, hit = findInternalKeyPath(value, path, openAIFamily)
+			found, hit = findInternalKeyPath(value, path, protocol)
 			return !hit
 		})
 		return found, hit
@@ -123,7 +203,7 @@ func findInternalKeyPath(node gjson.Result, prefix string, openAIFamily bool) (s
 		var hit bool
 		index := 0
 		node.ForEach(func(_ gjson.Result, value gjson.Result) bool {
-			found, hit = findInternalKeyPath(value, joinIndexSegment(prefix, index), openAIFamily)
+			found, hit = findInternalKeyPath(value, joinIndexSegment(prefix, index), protocol)
 			index++
 			return !hit
 		})

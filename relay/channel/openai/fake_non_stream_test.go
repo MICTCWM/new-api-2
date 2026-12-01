@@ -44,7 +44,7 @@ data: [DONE]
 	assert.Equal(t, `{"q":"x"}`, gjson.GetBytes(body, "choices.0.message.tool_calls.0.function.arguments").String())
 	assert.Equal(t, int64(321), gjson.GetBytes(body, "usage.prompt_tokens").Int())
 	assert.Equal(t, int64(12), gjson.GetBytes(body, "usage.completion_tokens").Int())
-	assert.Equal(t, int64(200), gjson.GetBytes(body, "usage.claude_cache_creation_1_h_tokens").Int())
+	assert.False(t, gjson.GetBytes(body, "usage.claude_cache_creation_1_h_tokens").Exists())
 	assert.Equal(t, 200, usage.ClaudeCacheCreation1hTokens)
 }
 
