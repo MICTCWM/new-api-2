@@ -159,6 +159,14 @@ var SyncFrequency int // unit is second
 var BatchUpdateEnabled = false
 var BatchUpdateInterval int
 
+// QuotaOutboxEnabled enables the event-level quota ledger/outbox path. It is
+// off by default so the code can ship before the production cutover.
+var QuotaOutboxEnabled = false
+
+// LogBatchEnabled enables the bounded consume-log batch writer. Other log
+// types remain synchronous.
+var LogBatchEnabled = false
+
 var RelayTimeout int // unit is second
 
 // NonStreamTimeout bounds a non-stream text relay request, including retries,

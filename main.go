@@ -70,6 +70,7 @@ func main() {
 	kitutil.Debug.Store(common.DebugEnabled)
 
 	defer func() {
+		model.CloseLogBatch()
 		err := model.CloseDB()
 		if err != nil {
 			common.FatalLog("failed to close database: " + err.Error())
@@ -158,6 +159,16 @@ func main() {
 	// switch are enforced inside the runner and each handler's Enabled().
 	controller.RegisterScheduledSystemTasks()
 	service.StartSystemTaskRunner()
+
+	if common.LogBatchEnabled {
+		model.InitLogBatcher()
+		common.SysLog("consume log batching enabled")
+	}
+
+	if common.QuotaOutboxEnabled {
+		model.InitQuotaOutbox()
+		common.SysLog("quota outbox enabled")
+	}
 
 	if os.Getenv("BATCH_UPDATE_ENABLED") == "true" {
 		common.BatchUpdateEnabled = true

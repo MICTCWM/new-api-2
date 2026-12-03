@@ -166,9 +166,16 @@ func ensureLogRequestId(log *Log) {
 	}
 }
 
-func createLog(log *Log) error {
+func createLogDirect(log *Log) error {
 	ensureLogRequestId(log)
+	if LOG_DB == nil {
+		return gorm.ErrInvalidDB
+	}
 	return LOG_DB.Create(log).Error
+}
+
+func createLog(log *Log) error {
+	return createLogDirect(log)
 }
 
 func clickHouseLogOrder(prefix string) string {
@@ -453,7 +460,7 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 		UpstreamRequestId: upstreamRequestId,
 		Other:             otherStr,
 	}
-	err := createLog(log)
+	err := enqueueConsumeLog(log)
 	if err != nil {
 		logger.LogError(c, "failed to record log: "+err.Error())
 	}

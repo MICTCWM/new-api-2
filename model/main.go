@@ -301,6 +301,7 @@ func migrateDB() error {
 		&ChannelQueueEntry{},
 		&SpeedProtectionState{},
 		&ModelSplitUsage{},
+		&QuotaEventLedger{},
 	)
 	if err != nil {
 		return err

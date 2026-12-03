@@ -169,6 +169,9 @@ func TryReserveUserQuota(id int, quota int) (bool, error) {
 	if quota == 0 {
 		return true, nil
 	}
+	if common.QuotaOutboxEnabled && common.RedisEnabled {
+		return tryReserveUserQuotaOutbox(id, quota)
+	}
 	if !common.RedisEnabled {
 		return reserveUserQuotaDB(id, quota)
 	}
@@ -196,6 +199,38 @@ func TryReserveUserQuota(id int, quota int) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// tryReserveUserQuotaOutbox reserves the wallet through the idempotent event
+// outbox. A degraded reservation (hash reserved, stream/index missing) is still
+// a successful deduction: the resolver will finish it. An uncertain
+// reservation is likewise not retried through the database, because the
+// balance may already have been decremented; it is logged for manual
+// reconciliation instead of risking a double charge.
+func tryReserveUserQuotaOutbox(id int, quota int) (bool, error) {
+	svc := NewQuotaService(DB, common.RDB)
+	_, err := svc.ReserveEvent(context.Background(), QuotaEvent{
+		UserID:     int64(id),
+		DeltaQuota: int64(-quota),
+	})
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, ErrQuotaInsufficient):
+		return false, nil
+	case errors.Is(err, ErrQuotaOutboxDegraded):
+		common.SysError(fmt.Sprintf("quota outbox degraded but reserved: user=%d quota=%d error=%v", id, quota, err))
+		return true, nil
+	case errors.Is(err, ErrQuotaOutboxUncertain):
+		common.SysError(fmt.Sprintf("quota outbox uncertain, manual reconciliation required: user=%d quota=%d error=%v", id, quota, err))
+		return true, nil
+	default:
+		// No balance change is known to have happened (cache miss, intent or
+		// DECRBY failure, or compensation succeeded). Fall back to the old
+		// database path so the request can proceed.
+		common.SysLog("quota outbox reserve failed, falling back to database: " + err.Error())
+		return reserveUserQuotaDB(id, quota)
+	}
 }
 
 // TryReserveTokenQuota atomically checks and deducts a token quota. Unlimited

@@ -108,6 +108,8 @@ func InitEnv() {
 	// Initialize variables with GetEnvOrDefault
 	SyncFrequency = GetEnvOrDefault("SYNC_FREQUENCY", 60)
 	BatchUpdateInterval = GetEnvOrDefault("BATCH_UPDATE_INTERVAL", 5)
+	QuotaOutboxEnabled = GetEnvOrDefaultBool("QUOTA_OUTBOX_ENABLED", false)
+	LogBatchEnabled = GetEnvOrDefaultBool("LOG_BATCH_ENABLED", false)
 	RelayTimeout = GetEnvOrDefault("RELAY_TIMEOUT", 0)
 	NonStreamTimeout = GetEnvOrDefault("NON_STREAM_TIMEOUT", 300)
 	RelayIdleConnTimeout = GetEnvOrDefault("RELAY_IDLE_CONN_TIMEOUT", 90)
