@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -667,9 +668,13 @@ func normalizeQuotaEvents(userID int64, events []QuotaEvent) ([]QuotaEvent, []st
 	for id := range seen {
 		ids = append(ids, id)
 	}
-	normalized := make([]QuotaEvent, 0, len(seen))
-	for _, ev := range seen {
-		normalized = append(normalized, ev)
+	// A batch is inserted and selected by event_id. Keep one global order so
+	// overlapping batches from concurrent consumers acquire the same unique
+	// keys in the same order, instead of relying on Go's random map iteration.
+	sort.Strings(ids)
+	normalized := make([]QuotaEvent, 0, len(ids))
+	for _, id := range ids {
+		normalized = append(normalized, seen[id])
 	}
 	return normalized, ids, nil
 }
@@ -758,10 +763,10 @@ func InitQuotaOutbox() {
 	})
 }
 
-// quotaOutboxReserveScript is the hot-path Lua. It deliberately uses pcall
-// around each write so a failed XADD/HSET cannot leave the caller uncertain
-// without a trace. KEYS: user cache hash, stream, event hash, reserved ZSET,
-// manual ZSET. ARGV: event_id, user_id, delta_quota, delta_used_quota,
+// quotaOutboxReserveScript is the hot-path Lua. It wraps redis.pcall around
+// each write so a failed XADD/HSET cannot leave the caller uncertain without a
+// trace. KEYS: user cache hash, stream, event hash, reserved ZSET, manual ZSET.
+// ARGV: event_id, user_id, delta_quota, delta_used_quota,
 // delta_request_count, instance_id, created_at, cache_schema.
 const quotaOutboxReserveScript = `
 local userKey = KEYS[1]
@@ -778,6 +783,16 @@ local deltaRequest = ARGV[5]
 local instanceID = ARGV[6]
 local createdAt = ARGV[7]
 local schema = ARGV[8]
+
+-- redis.pcall returns an error table instead of aborting the script. Wrap it
+-- so every write reports the same (ok, result) shape as the old pcall form.
+local function redisTry(cmd, ...)
+  local res = redis.pcall(cmd, ...)
+  if type(res) == 'table' and res.err then
+    return false, res.err
+  end
+  return true, res
+end
 
 if tonumber(redis.call('HGET', userKey, 'Id') or '0') ~= tonumber(userID)
   or tonumber(redis.call('HGET', userKey, 'CacheSchema') or '0') ~= tonumber(schema)
@@ -802,7 +817,7 @@ redis.call('HSET', eventKey,
   'deducted', '0',
   'balance_before', balance)
 
-local okIntent, intentID = pcall(redis.call, 'XADD', streamKey, '*',
+local okIntent, intentID = redisTry('XADD', streamKey, '*',
   'event_id', eventID,
   'state', 'intent',
   'user_id', userID,
@@ -817,7 +832,7 @@ if not okIntent then
 end
 redis.call('HSET', eventKey, 'intent_stream_id', intentID)
 
-local okDeduct, deductErr = pcall(redis.call, 'HINCRBY', userKey, 'Quota', deltaQuota)
+local okDeduct, deductErr = redisTry('HINCRBY', userKey, 'Quota', deltaQuota)
 if not okDeduct then
   redis.call('HSET', eventKey, 'state', 'canceled', 'deducted', '0')
   redis.call('XADD', streamKey, '*',
@@ -832,9 +847,9 @@ if not okDeduct then
   return -3
 end
 
-local okMark = pcall(redis.call, 'HSET', eventKey, 'state', 'reserved', 'deducted', '1')
+local okMark = redisTry('HSET', eventKey, 'state', 'reserved', 'deducted', '1')
 if not okMark then
-  local okComp = pcall(redis.call, 'HINCRBY', userKey, 'Quota', -deltaQuota)
+  local okComp = redisTry('HINCRBY', userKey, 'Quota', -deltaQuota)
   if okComp then
     redis.call('HSET', eventKey, 'state', 'canceled', 'deducted', '0')
     redis.call('XADD', streamKey, '*',
@@ -862,7 +877,7 @@ if not okMark then
   return -5
 end
 
-local okReserved, reservedID = pcall(redis.call, 'XADD', streamKey, '*',
+local okReserved, reservedID = redisTry('XADD', streamKey, '*',
   'event_id', eventID,
   'state', 'reserved',
   'user_id', userID,
@@ -878,7 +893,7 @@ if not okReserved then
 end
 redis.call('HSET', eventKey, 'reserved_stream_id', reservedID)
 
-local okIndex = pcall(redis.call, 'ZADD', reservedKey, createdAt, eventID)
+local okIndex = redisTry('ZADD', reservedKey, createdAt, eventID)
 if not okIndex then
   return -7
 end

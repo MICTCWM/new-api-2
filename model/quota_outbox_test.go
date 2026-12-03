@@ -315,6 +315,23 @@ func TestReserveEventDeductsAndIndexes(t *testing.T) {
 	_ = db
 }
 
+func TestNormalizeQuotaEventsDeterministic(t *testing.T) {
+	events := []QuotaEvent{
+		{EventID: "event-c", UserID: 1, DeltaQuota: -3},
+		{EventID: "event-a", UserID: 1, DeltaQuota: -1},
+		{EventID: "event-b", UserID: 1, DeltaQuota: -2},
+		{EventID: "event-a", UserID: 1, DeltaQuota: -1},
+	}
+
+	normalized, ids, err := normalizeQuotaEvents(1, events)
+	require.NoError(t, err)
+	require.Equal(t, []string{"event-a", "event-b", "event-c"}, ids)
+	require.Len(t, normalized, 3)
+	for i, id := range ids {
+		require.Equal(t, id, normalized[i].EventID)
+	}
+}
+
 func TestTryReserveUserQuotaOutbox(t *testing.T) {
 	svc, mr, db := setupQuotaOutboxTest(t)
 	old := common.QuotaOutboxEnabled
