@@ -1,4 +1,4 @@
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import type { Row } from '@tanstack/react-table'
 import {
@@ -44,8 +44,9 @@ import {
 } from '@/lib/admin-permissions'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { resetCommandUsage, resetOpencodeUsage } from '../api'
+import { getCommandUsage, resetCommandUsage, resetOpencodeUsage } from '../api'
 import {
+  CHANNEL_TYPE_COMMAND,
   CHANNEL_TYPE_COMMAND_GO,
   MODEL_FETCHABLE_TYPES,
   isCommandFamilyChannelType,
@@ -87,6 +88,16 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const isMultiKey = isMultiKeyChannel(channel)
   const isCommand = isCommandFamilyChannelType(channel.type)
   const isCommandGo = channel.type === CHANNEL_TYPE_COMMAND_GO
+  // A pooled Command (62) channel has no channel-level quota of its own:
+  // ownership moved to the shared account pool, so the usage override dialog
+  // would only ever answer with an error. Shares the query cache entry used by
+  // the usage cell, so this adds no request of its own.
+  const commandUsage = useQuery({
+    queryKey: ['code-provider-usage', channel.id],
+    queryFn: () => getCommandUsage(channel.id),
+    enabled: channel.type === CHANNEL_TYPE_COMMAND,
+  })
+  const isPooledCommand = commandUsage.data?.data?.pooled === true
   const canEditSensitive = hasPermission(
     currentUser,
     ADMIN_PERMISSION_RESOURCES.CHANNEL,
@@ -213,6 +224,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
     navigate({
       to: '/channels/pool/$channelId',
       params: { channelId: String(channel.id) },
+      search: { type: channel.type },
     })
   }
 
@@ -267,7 +279,8 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         <TooltipContent>{t('Test Connection')}</TooltipContent>
       </Tooltip>
 
-      {isCommandGo && canRead && (
+      {/* Command family channels share the commandcode.ai account pool. */}
+      {isCommand && canRead && (
         <Tooltip>
           <TooltipTrigger
             render={
@@ -378,21 +391,23 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
             </DropdownMenuShortcut>
           </DropdownMenuItem>
 
-          {isFixedCodeChannelType(channel.type) && !isCommandGo && (
-            <DropdownMenuItem
-              disabled={!canOperate}
-              onClick={() => {
-                if (!canOperate) return
-                setCurrentRow(channel)
-                setOpen('usage-override')
-              }}
-            >
-              {t('Fill usage settings')}
-              <DropdownMenuShortcut>
-                <DollarSign size={16} />
-              </DropdownMenuShortcut>
-            </DropdownMenuItem>
-          )}
+          {isFixedCodeChannelType(channel.type) &&
+            !isCommandGo &&
+            !isPooledCommand && (
+              <DropdownMenuItem
+                disabled={!canOperate}
+                onClick={() => {
+                  if (!canOperate) return
+                  setCurrentRow(channel)
+                  setOpen('usage-override')
+                }}
+              >
+                {t('Fill usage settings')}
+                <DropdownMenuShortcut>
+                  <DollarSign size={16} />
+                </DropdownMenuShortcut>
+              </DropdownMenuItem>
+            )}
 
           {/* Detect Upstream Updates (only for fetchable channel types) */}
           {MODEL_FETCHABLE_TYPES.has(channel.type) && (

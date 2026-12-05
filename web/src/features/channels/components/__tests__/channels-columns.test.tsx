@@ -23,7 +23,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
-import { CHANNEL_TYPE_COMMAND_GO } from '../../constants'
+import { CHANNEL_TYPE_COMMAND, CHANNEL_TYPE_COMMAND_GO } from '../../constants'
 import type { Channel } from '../../types'
 import { BalanceCell, CodeProviderUsageCell } from '../channels-columns'
 import { ChannelsProvider } from '../channels-provider'
@@ -43,6 +43,67 @@ const commandGoChannel = {
   balance: 0,
   used_quota: 0,
 } as unknown as Channel
+
+const commandChannel = {
+  id: 62,
+  type: CHANNEL_TYPE_COMMAND,
+  name: 'Command channel',
+  status: 1,
+  balance: 0,
+  used_quota: 0,
+} as unknown as Channel
+
+function usageWindow(percent: number) {
+  const limit = 10
+  const used = (limit * percent) / 100
+  return {
+    used_micro_usd: used * 1_000_000,
+    limit_micro_usd: limit * 1_000_000,
+    remaining_micro_usd: (limit - used) * 1_000_000,
+    used_usd: used,
+    limit_usd: limit,
+    remaining_usd: limit - used,
+    percent,
+    reset_at: 0,
+  }
+}
+
+function commandUsageResponse(pooled: boolean) {
+  return {
+    success: true,
+    data: {
+      channel_id: 62,
+      five_hour: usageWindow(42),
+      week: usageWindow(20),
+      month: usageWindow(10),
+      pool: usageWindow(55),
+      split_pools: false,
+      pooled,
+      flash_pool_active: true,
+      pro_pool_active: true,
+      pricing_period: 'off_peak',
+      rpm_count: 0,
+      rpm_limit: 0,
+      rpm_reset_at: 0,
+      concurrency_count: 0,
+      concurrency_limit: 0,
+    },
+  }
+}
+
+function mockCommandUsage(pooled: boolean) {
+  const getSpy = vi.fn(async (url: string) => {
+    if (url === '/api/channel/62/command/usage') {
+      return { data: commandUsageResponse(pooled) }
+    }
+    if (url === '/api/channel/code-provider/session-usage') {
+      return { data: { success: true, data: [] } }
+    }
+    throw new Error(`Unexpected GET ${url}`)
+  })
+  apiClient.get = getSpy
+  return getSpy
+}
 
 afterEach(() => {
   apiClient.get = originalGet
@@ -103,5 +164,33 @@ describe('Command Go channel cells', () => {
     })
     // The generic balance update path must not be used for type 63.
     expect(getSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe('Command channel usage cell', () => {
+  test('renders the pool placeholder for a pooled type 62 channel', async () => {
+    mockCommandUsage(true)
+
+    renderWithQueryClient(<CodeProviderUsageCell channel={commandChannel} />)
+
+    const placeholder = await screen.findByLabelText(
+      'Manage accounts in Pool Management'
+    )
+    expect(placeholder).toBeVisible()
+    expect(placeholder).toHaveTextContent('—')
+    expect(screen.queryByText('5 hours')).toBeNull()
+  })
+
+  test('keeps rendering usage windows for a type 62 channel without a pool', async () => {
+    mockCommandUsage(false)
+
+    renderWithQueryClient(<CodeProviderUsageCell channel={commandChannel} />)
+
+    expect(await screen.findByText('5 hours')).toBeVisible()
+    expect(screen.getByText('42%')).toBeVisible()
+    expect(screen.getByRole('img', { name: 'Total pool: 55%' })).toBeVisible()
+    expect(
+      screen.queryByLabelText('Manage accounts in Pool Management')
+    ).toBeNull()
   })
 })

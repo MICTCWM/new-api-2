@@ -101,6 +101,10 @@ type CommandUsageSnapshot struct {
 	V41Pool    OpencodeUsageWindow `json:"v41_pool"`
 	ProPool    OpencodeUsageWindow `json:"pro_pool"`
 	SplitPools bool                `json:"split_pools"`
+	// Pooled reports that the channel is served by the shared commandcode.ai
+	// account pool. Such a channel keeps no channel-level usage rows, so the
+	// windows above are always zero and clients must not display them.
+	Pooled bool `json:"pooled"`
 	// *_pool_active 标记该模型池是否随当前渠道模型列表启用，
 	// 前端只展示启用的池。
 	FlashPoolActive  bool   `json:"flash_pool_active"`
@@ -280,11 +284,12 @@ func CommandChannelHasQuotaCapacityForModel(channel *Channel, modelName string, 
 	return commandChannelHasQuotaCapacity(channel, channel.Id, modelName, now)
 }
 
-// CommandGoChannelHasConcurrencyCapacity reports whether a Command Go (type
-// 63) channel still has concurrency headroom. Command Go channels no longer
-// participate in the Command channel-level rolling quota windows or pools, so
-// only concurrency is considered here. Pool-account quota is tracked
-// separately by the command-go account pool.
+// CommandGoChannelHasConcurrencyCapacity reports whether a pool-served Command
+// family channel (Command Go type 63, or a pooled Command type 62) still has
+// concurrency headroom. Pool-served channels no longer participate in the
+// Command channel-level rolling quota windows or pools, so only concurrency is
+// considered here. Pool-account quota is tracked separately by the command-go
+// account pool.
 func CommandGoChannelHasConcurrencyCapacity(channel *Channel, now int64) (bool, error) {
 	if channel == nil {
 		return false, errors.New("command go channel is missing")
@@ -350,20 +355,27 @@ func commandChannelHasQuotaCapacity(channel *Channel, channelID int, modelName s
 
 // CommandChannelHasAnyQuotaCapacity 报告渠道是否还有任一启用模型的额度：
 // 任一模型池（flash/4.1/4p）未耗尽即视为有容量，供候选渠道过滤使用。
+// Command (62) 现在开放全量上游模型列表，渠道可能只配置了非 Command 池模型
+// （例如 claude-*），此时按合并池判断，避免把仍有余量的渠道误判为无容量。
 func CommandChannelHasAnyQuotaCapacity(channel *Channel, now int64) (bool, error) {
 	if channel == nil {
 		return false, errors.New("command channel is missing")
 	}
+	matchedPoolModel := false
 	for _, target := range []string{CommandFlashModel, CommandV41FlashModel, CommandProModel} {
 		if !commandChannelServesModel(channel, target) {
 			continue
 		}
+		matchedPoolModel = true
 		available, err := CommandChannelHasQuotaCapacityForModel(channel, target, now)
 		if err != nil || available {
 			return available, err
 		}
 	}
-	return false, nil
+	if matchedPoolModel {
+		return false, nil
+	}
+	return CommandChannelHasQuotaCapacityForModel(channel, CommandFlashModel, now)
 }
 
 func CalculateCommandCostMicroUSD(usage *dto.Usage, now time.Time) (int64, error) {
@@ -432,15 +444,16 @@ func SettleCommandCostForModel(channelID int, modelName string, costMicroUSD int
 	if costMicroUSD == 0 {
 		return nil
 	}
-	// Fast path: Command Go (63) and unknown channels have no channel-level
-	// quota windows. Check without a lock first so the per-request 63 settlement
-	// never opens a write transaction on the channel row. The transaction below
-	// re-checks to stay correct if the channel type changes concurrently.
+	// Fast path: pool-served channels and unknown channels have no channel-level
+	// quota windows. Check without a lock first so per-request settlement never
+	// opens a write transaction on the channel row. The transaction below
+	// re-checks to stay correct if the channel type or pool mode changes
+	// concurrently.
 	prefetched, found, err := getCommandChannel(channelID)
 	if err != nil {
 		return err
 	}
-	if !found || prefetched.Type != constant.ChannelTypeCommand {
+	if !found || prefetched.Type != constant.ChannelTypeCommand || ChannelUsesCommandAccountPool(prefetched) {
 		return nil
 	}
 	ts := now.Unix()
@@ -449,12 +462,14 @@ func SettleCommandCostForModel(channelID int, modelName string, costMicroUSD int
 		if err != nil {
 			return err
 		}
-		// Only confirmed Command channels (type 62) have channel-level quota
-		// windows/pools. Command Go (63) is fully excluded, and an unknown type
-		// (for example a channel row deleted concurrently) must not be guessed:
-		// writing here would leave orphan channel-level rows behind for 63.
-		// User billing and logs are unaffected.
-		if !found || channel.Type != constant.ChannelTypeCommand {
+		// Only non-pooled Command channels (type 62) have channel-level quota
+		// windows/pools. Command Go (63) and Command (62) channels serving the
+		// shared account pool are fully excluded: their quota lives in the pool
+		// accounts, and writing here would leave channel-level rows that a later
+		// fallback to the channel key would misread as exhausted. An unknown type
+		// (for example a channel row deleted concurrently) must not be guessed
+		// either. User billing and logs are unaffected.
+		if !found || channel.Type != constant.ChannelTypeCommand || channelUsesCommandAccountPool(tx, channel) {
 			return nil
 		}
 		if err := ensureCommandPoolUsageRowsTx(tx, channel, ts); err != nil {
@@ -699,6 +714,7 @@ func GetCommandUsageSnapshot(channelID int, now int64) (*CommandUsageSnapshot, e
 	}
 	return &CommandUsageSnapshot{
 		ChannelID:        channelID,
+		Pooled:           found && ChannelUsesCommandAccountPool(channel),
 		FiveHour:         makeCommandWindow(channelUsage.FiveHourUsed, CommandFiveHourLimitMicroUSD, channelUsage.FiveHourStart+5*60*60),
 		Week:             makeCommandWindow(channelUsage.WeekUsed, CommandWeekLimitMicroUSD, channelUsage.WeekStart+7*24*60*60),
 		Month:            makeCommandWindow(channelUsage.MonthUsed, CommandMonthLimitMicroUSD, channelUsage.MonthStart+30*24*60*60),

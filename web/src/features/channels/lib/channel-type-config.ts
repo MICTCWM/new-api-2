@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import {
   CHANNEL_TYPES,
   CHANNEL_TYPE_COMMAND_GO,
+  COMMAND_OPEN_MODELS,
   getFixedCodeChannelModel,
 } from '../constants'
 
@@ -185,7 +186,7 @@ export const CHANNEL_TYPE_CONFIGS: Record<number, ChannelTypeConfig> = {
     name: CHANNEL_TYPES[62],
     icon: 'OpenAI',
     defaultBaseUrl: 'https://api.commandcode.ai/provider/v1',
-    supportedModels: [getFixedCodeChannelModel(62)],
+    supportedModels: [...COMMAND_OPEN_MODELS],
     hints: {
       baseUrl: 'Fixed endpoint: https://api.commandcode.ai/provider/v1',
       key: 'Command API key',

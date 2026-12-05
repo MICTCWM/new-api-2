@@ -55,7 +55,8 @@ func nextCommandUsageCalibrationAt(channelID int, now int64) int64 {
 // ListCommandCalibrationCandidates 返回参与渠道级校准的 Command 渠道：启用中的
 // 渠道，以及因额度窗口耗尽被自动停用（仍需跟踪恢复）的渠道。
 //
-// Command Go (63) 以池账号额度为准，不参与渠道级校准/对账。
+// Command Go (63) 以池账号额度为准，不参与渠道级校准/对账。Command (62) 一旦导入
+// 池账号也改由池账号承担额度，渠道 Key 此时只是占位值（甚至为空），因此同样跳过。
 func ListCommandCalibrationCandidates() ([]*Channel, error) {
 	if DB == nil || !DB.Migrator().HasTable("channels") {
 		return nil, nil
@@ -64,7 +65,17 @@ func ListCommandCalibrationCandidates() ([]*Channel, error) {
 	err := DB.Where("type = ? AND status IN ?", constant.ChannelTypeCommand,
 		[]int{common.ChannelStatusEnabled, common.ChannelStatusAutoDisabled}).
 		Order("id asc").Find(&channels).Error
-	return channels, err
+	if err != nil {
+		return nil, err
+	}
+	candidates := make([]*Channel, 0, len(channels))
+	for _, channel := range channels {
+		if channelUsesCommandAccountPool(DB, channel) {
+			continue
+		}
+		candidates = append(candidates, channel)
+	}
+	return candidates, nil
 }
 
 // ClaimCommandCalibrationAttempt 非强制认领一次校准：未到期返回 false。

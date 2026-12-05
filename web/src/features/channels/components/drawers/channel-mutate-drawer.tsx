@@ -130,12 +130,15 @@ import {
   CHANNEL_TYPE_COMMAND_GO,
   CHANNEL_TYPE_OPTIONS,
   CHANNEL_TYPE_WARNINGS,
+  COMMAND_OPEN_MODELS,
   ERROR_MESSAGES,
   FIELD_PASSTHROUGH_TYPES,
   FIELD_DESCRIPTIONS,
   FIELD_PLACEHOLDERS,
   getFixedCodeChannelModel,
   getFixedCodeChannelModels,
+  isCommandFamilyChannelType,
+  isFixedModelChannelType,
   MODEL_FETCHABLE_TYPES,
   OPENAI_FIELD_PASSTHROUGH_TYPES,
   SPEED_PROTECTION_SUPPORTED_CHANNEL_TYPES,
@@ -990,6 +993,15 @@ export function ChannelMutateDrawer({
     return allModelsList
   }, [allModelsList, currentType])
 
+  // Command (62) forwards any model name, so its candidate pool is the global
+  // model list plus the full provider catalogue.
+  const allCandidateModels = useMemo(() => {
+    if (currentType !== CHANNEL_TYPE_COMMAND) {
+      return allModelsList
+    }
+    return [...new Set([...allModelsList, ...COMMAND_OPEN_MODELS])]
+  }, [allModelsList, currentType])
+
   // Get prefill groups
   const prefillGroups = useMemo(
     () => prefillGroupsData?.data || [],
@@ -1030,7 +1042,7 @@ export function ChannelMutateDrawer({
 
   const fixedCodeModelSupportMessage = useMemo(() => {
     if (currentType === CHANNEL_TYPE_COMMAND) {
-      return 'Command supports Flash, Pro, V4.1 Flash, and model mapping source models'
+      return 'Command supports the full provider model catalogue and any custom model name, and model mapping source models'
     }
     if (currentType === CHANNEL_TYPE_COMMAND_GO) {
       return 'Command Go supports deepseek/deepseek-v4.1-flash and model mapping source models'
@@ -1040,7 +1052,7 @@ export function ChannelMutateDrawer({
 
   const fixedCodeEndpointMessage = useMemo(() => {
     if (currentType === CHANNEL_TYPE_COMMAND) {
-      return 'Fixed endpoint: https://api.commandcode.ai/provider/v1. Supports deepseek/deepseek-v4-flash, deepseek/deepseek-v4-pro, and deepseek/deepseek-v4.1-flash.'
+      return 'Fixed endpoint: https://api.commandcode.ai/provider/v1. Supports the full model catalogue and model mapping.'
     }
     if (currentType === CHANNEL_TYPE_COMMAND_GO) {
       return 'Fixed endpoint: https://api.commandcode.ai/alpha. Supports deepseek/deepseek-v4.1-flash.'
@@ -1090,9 +1102,9 @@ export function ChannelMutateDrawer({
   const providerRequiresBaseUrl = [3, 8, 36, 45].includes(currentType)
   const providerRequiresOther = [3, 18, 21, 39, 41, 49].includes(currentType)
   const identityComplete = Boolean(currentName?.trim() && currentType > 0)
-  // Command Go channels create an empty account pool and import keys later,
-  // so a key is optional on creation.
-  const keyRequired = currentType !== CHANNEL_TYPE_COMMAND_GO
+  // Command family channels share the commandcode.ai account pool, so the
+  // channel key is optional: with a pool account it is never used.
+  const keyRequired = !isCommandFamilyChannelType(currentType)
   const credentialsComplete = Boolean(
     (isEditing || !keyRequired || currentKey?.trim()) &&
     (!providerRequiresBaseUrl || currentBaseUrl?.trim()) &&
@@ -1279,6 +1291,16 @@ export function ChannelMutateDrawer({
 
   // Transform models to multi-select options
   const modelOptions = useMemo(() => {
+    if (currentType === CHANNEL_TYPE_COMMAND) {
+      const models = [
+        ...new Set([
+          ...allCandidateModels,
+          ...currentModelsArray,
+          ...redirectModelKeyList,
+        ]),
+      ]
+      return models.map((model) => ({ value: model, label: model }))
+    }
     if (isFixedCodeChannelType(currentType)) {
       const nativeModels = getFixedCodeChannelModels(currentType)
       const models = [
@@ -1295,7 +1317,13 @@ export function ChannelMutateDrawer({
       value: model,
       label: model,
     }))
-  }, [allModelsList, currentModelsArray, currentType, redirectModelKeyList])
+  }, [
+    allCandidateModels,
+    allModelsList,
+    currentModelsArray,
+    currentType,
+    redirectModelKeyList,
+  ])
 
   const modelMappingGuardrail = useMemo<ModelMappingGuardrail>(() => {
     if (!currentModelMapping?.trim()) {
@@ -1415,7 +1443,7 @@ export function ChannelMutateDrawer({
   }, [isEditing, channelData, form])
 
   useEffect(() => {
-    if (!isFixedCodeChannelType(currentType)) return
+    if (!isFixedModelChannelType(currentType)) return
     const nativeModels = getFixedCodeChannelModels(currentType)
     const fixedModel = nativeModels[0]
     let nextModels = [fixedModel]
@@ -1613,7 +1641,7 @@ export function ChannelMutateDrawer({
   const updateModels = useCallback(
     (newModels: string[], merge: boolean = false) => {
       let constrainedModels = newModels
-      if (isFixedCodeChannelType(currentType)) {
+      if (isFixedModelChannelType(currentType)) {
         const nativeModels = getFixedCodeChannelModels(currentType)
         const mappingSources = new Set(
           extractMappingSourceModels(currentModelMapping || '')
@@ -1645,8 +1673,14 @@ export function ChannelMutateDrawer({
       return
     }
 
-    // Advanced Custom may use a model discovery route with no authentication.
-    if (!isEditing && type !== CHANNEL_TYPE_ADVANCED_CUSTOM) {
+    // Advanced Custom may use a model discovery route with no authentication,
+    // and Command family channels serve a built-in catalogue, so neither needs
+    // an API key to fetch models.
+    if (
+      !isEditing &&
+      type !== CHANNEL_TYPE_ADVANCED_CUSTOM &&
+      !isCommandFamilyChannelType(type)
+    ) {
       const key = form.getValues('key')
       if (!key?.trim()) {
         toast.error(t('Please enter API key first'))
@@ -1684,7 +1718,7 @@ export function ChannelMutateDrawer({
 
   // Handle model operations
   const handleFillRelatedModels = useCallback(() => {
-    if (isFixedCodeChannelType(currentType)) {
+    if (isFixedModelChannelType(currentType)) {
       toast.info(t(fixedCodeModelSupportMessage))
       return
     }
@@ -1699,20 +1733,20 @@ export function ChannelMutateDrawer({
   }, [basicModels, currentType, updateModels, t, fixedCodeModelSupportMessage])
 
   const handleFillAllModels = useCallback(() => {
-    if (isFixedCodeChannelType(currentType)) {
+    if (isFixedModelChannelType(currentType)) {
       toast.info(t(fixedCodeModelSupportMessage))
       return
     }
-    if (!allModelsList.length) {
+    if (!allCandidateModels.length) {
       toast.info(t('No models available'))
       return
     }
-    updateModels(allModelsList)
+    updateModels(allCandidateModels)
     toast.success(
-      t('Filled {{count}} model(s)', { count: allModelsList.length })
+      t('Filled {{count}} model(s)', { count: allCandidateModels.length })
     )
   }, [
-    allModelsList,
+    allCandidateModels,
     currentType,
     updateModels,
     t,
@@ -1720,7 +1754,7 @@ export function ChannelMutateDrawer({
   ])
 
   const handleClearModels = useCallback(() => {
-    if (isFixedCodeChannelType(currentType)) {
+    if (isFixedModelChannelType(currentType)) {
       form.setValue('models', getFixedCodeChannelModel(currentType))
       toast.info(t(fixedCodeModelSupportMessage))
       return
@@ -1768,7 +1802,7 @@ export function ChannelMutateDrawer({
   const handleModelsChange = useCallback(
     (selected: string[]) => {
       let nextModels = selected
-      if (isFixedCodeChannelType(currentType)) {
+      if (isFixedModelChannelType(currentType)) {
         const nativeModels = getFixedCodeChannelModels(currentType)
         const mappingSources = new Set(
           extractMappingSourceModels(currentModelMapping || '')
@@ -1858,11 +1892,11 @@ export function ChannelMutateDrawer({
   // Submit handler
   const onSubmit = useCallback(
     async (data: ChannelFormValues) => {
-      // Validate key is required when creating, except for Command Go
-      // channels whose pool starts empty and is filled via Pool Management.
+      // Validate key is required when creating, except for Command family
+      // channels that share the account pool (the pool key takes precedence).
       if (
         !isEditing &&
-        data.type !== CHANNEL_TYPE_COMMAND_GO &&
+        !isCommandFamilyChannelType(data.type) &&
         !data.key?.trim()
       ) {
         form.setError('key', {
@@ -3234,6 +3268,12 @@ export function ChannelMutateDrawer({
                                     keyDescription = t(
                                       'Optional: leave empty to create an empty account pool, then import accounts from Pool Management.'
                                     )
+                                  } else if (
+                                    currentType === CHANNEL_TYPE_COMMAND
+                                  ) {
+                                    keyDescription = t(
+                                      'Optional: leave empty to use the account pool shared with Command Go; otherwise this key is used when the pool has no accounts.'
+                                    )
                                   } else if (isBatchMode) {
                                     keyDescription = t(
                                       'Enter one API key per line for batch creation'
@@ -3242,9 +3282,9 @@ export function ChannelMutateDrawer({
                                   return (
                                     <FormItem>
                                       <FormLabel>
-                                        {currentType === CHANNEL_TYPE_COMMAND_GO
-                                          ? t('API Key')
-                                          : t('API Key *')}
+                                        {keyRequired
+                                          ? t('API Key *')
+                                          : t('API Key')}
                                       </FormLabel>
                                       <FormControl>
                                         <Textarea
@@ -3537,13 +3577,18 @@ export function ChannelMutateDrawer({
                                         'Select models or add custom ones'
                                       )}
                                       allowCreate={
-                                        !isFixedCodeChannelType(currentType)
+                                        !isFixedModelChannelType(currentType)
                                       }
                                       createLabel='Add custom model "{{value}}"'
                                       maxVisibleChips={8}
                                       copyChipOnClick
                                     />
                                   </FormControl>
+                                  {currentType === CHANNEL_TYPE_COMMAND && (
+                                    <FormDescription>
+                                      {t(fixedCodeModelSupportMessage)}
+                                    </FormDescription>
+                                  )}
                                   {modelMappingGuardrail.exposedTargetModels
                                     .length > 0 && (
                                     <Alert className='border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-50'>
@@ -3603,7 +3648,7 @@ export function ChannelMutateDrawer({
                                   size='sm'
                                   onClick={handleFillRelatedModels}
                                   disabled={
-                                    isFixedCodeChannelType(currentType) ||
+                                    isFixedModelChannelType(currentType) ||
                                     !basicModels.length
                                   }
                                 >
@@ -3619,8 +3664,8 @@ export function ChannelMutateDrawer({
                                   size='sm'
                                   onClick={handleFillAllModels}
                                   disabled={
-                                    isFixedCodeChannelType(currentType) ||
-                                    !allModelsList.length
+                                    isFixedModelChannelType(currentType) ||
+                                    !allCandidateModels.length
                                   }
                                 >
                                   <Plus

@@ -6,12 +6,14 @@ package controller
 import (
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel/command"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -30,7 +32,7 @@ func setupCommandGoControllerTestDB(t *testing.T) {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
-	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.CommandGoAccount{}, &model.Ability{}))
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.CommandGoAccount{}, &model.Ability{}, &model.CommandChannelUsage{}, &model.CommandPoolUsage{}))
 	model.DB = db
 	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
 	common.MemoryCacheEnabled = false
@@ -177,6 +179,7 @@ func TestResolveCommandGoChannelValidatesType(t *testing.T) {
 	setupCommandGoControllerTestDB(t)
 	createCommandGoControllerTestChannel(t, 7101, constant.ChannelTypeCommandGo)
 	createCommandGoControllerTestChannel(t, 7102, constant.ChannelTypeOpenAI)
+	createCommandGoControllerTestChannel(t, 7103, constant.ChannelTypeCommand)
 
 	ctx, recorder := newCommandGoHandlerContext(t, http.MethodGet, "/channel/7101/commandgo/accounts", "", gin.Params{{Key: "id", Value: "7101"}})
 	channel, ok := resolveCommandGoChannel(ctx)
@@ -184,12 +187,19 @@ func TestResolveCommandGoChannelValidatesType(t *testing.T) {
 	require.NotNil(t, channel)
 	assert.Equal(t, 7101, channel.Id)
 
+	// Command (62) shares the same account pool table, so its handlers work too.
+	ctx, recorder = newCommandGoHandlerContext(t, http.MethodGet, "/channel/7103/commandgo/accounts", "", gin.Params{{Key: "id", Value: "7103"}})
+	channel, ok = resolveCommandGoChannel(ctx)
+	require.True(t, ok)
+	require.NotNil(t, channel)
+	assert.Equal(t, 7103, channel.Id)
+
 	ctx, recorder = newCommandGoHandlerContext(t, http.MethodGet, "/channel/7102/commandgo/accounts", "", gin.Params{{Key: "id", Value: "7102"}})
 	channel, ok = resolveCommandGoChannel(ctx)
 	assert.False(t, ok)
 	assert.Nil(t, channel)
 	assert.Equal(t, http.StatusBadRequest, recorder.Code)
-	assert.Contains(t, recorder.Body.String(), "not a Command Go channel")
+	assert.Contains(t, recorder.Body.String(), "not a Command or Command Go channel")
 
 	ctx, recorder = newCommandGoHandlerContext(t, http.MethodGet, "/channel/9999/commandgo/accounts", "", gin.Params{{Key: "id", Value: "9999"}})
 	_, ok = resolveCommandGoChannel(ctx)
@@ -286,4 +296,165 @@ func TestCopyCommandGoAccounts(t *testing.T) {
 	assert.Equal(t, "user_copytest01", accounts[0].ApiKey)
 	assert.Zero(t, accounts[0].LastUsedAt)
 	assert.True(t, accounts[0].QuotaAvailable)
+}
+
+// Command (62) shares the same pool table, so importing accounts through the
+// pool endpoints and cascading them on channel delete must work identically.
+func TestCommandChannelPoolImportRefreshAndCascade(t *testing.T) {
+	setupCommandGoControllerTestDB(t)
+	baseURL := "https://api.commandcode.ai/provider/v1"
+	channel := &model.Channel{
+		Id:      7601,
+		Type:    constant.ChannelTypeCommand,
+		Key:     "",
+		Name:    "command-pool",
+		BaseURL: &baseURL,
+		Status:  common.ChannelStatusEnabled,
+	}
+	require.NoError(t, model.DB.Create(channel).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{
+		Group:     "default",
+		Model:     "claude-sonnet-5",
+		ChannelId: channel.Id,
+		Enabled:   true,
+	}).Error)
+
+	ctx, recorder := newCommandGoHandlerContext(t, http.MethodPost, "/channel/7601/commandgo/accounts/import",
+		`{"text":"user_command01 user_command02"}`, gin.Params{{Key: "id", Value: "7601"}})
+	ImportCommandGoAccounts(ctx)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	assert.Contains(t, recorder.Body.String(), `"success":true`)
+
+	accounts, err := model.ListCommandGoAccountsByChannel(channel.Id)
+	require.NoError(t, err)
+	require.Len(t, accounts, 2)
+
+	// Importing accounts switches the channel into pool mode.
+	stored, err := model.GetChannelById(channel.Id, true)
+	require.NoError(t, err)
+	assert.True(t, model.ChannelUsesCommandAccountPool(stored))
+
+	// Deleting the channel cascades the pool accounts and the abilities.
+	require.NoError(t, stored.Delete())
+
+	var accountCount int64
+	require.NoError(t, model.DB.Model(&model.CommandGoAccount{}).Where("channel_id = ?", channel.Id).Count(&accountCount).Error)
+	assert.Zero(t, accountCount)
+
+	var abilityCount int64
+	require.NoError(t, model.DB.Model(&model.Ability{}).Where("channel_id = ?", channel.Id).Count(&abilityCount).Error)
+	assert.Zero(t, abilityCount)
+}
+
+// Cloning a pooled Command (62) channel copies its accounts together with the
+// channel row, so both channels serve the same account set.
+func TestCloneCommandChannelCopiesPoolAccounts(t *testing.T) {
+	setupCommandGoControllerTestDB(t)
+	createCommandGoControllerTestChannel(t, 7602, constant.ChannelTypeCommand)
+	require.NoError(t, model.DB.Create(&model.CommandGoAccount{
+		ChannelId: 7602, Name: "pooled", ApiKey: "user_clone6201", Status: model.CommandGoAccountStatusActive,
+	}).Error)
+
+	clone := &model.Channel{Type: constant.ChannelTypeCommand, Key: "channel-key", Name: "clone", Status: common.ChannelStatusEnabled, Models: "claude-sonnet-5"}
+	require.NoError(t, clone.InsertWithCommandGoAccounts(7602))
+
+	accounts, err := model.ListCommandGoAccountsByChannel(clone.Id)
+	require.NoError(t, err)
+	require.Len(t, accounts, 1)
+	assert.Equal(t, "user_clone6201", accounts[0].ApiKey)
+}
+
+// A pooled Command (62) channel keeps no channel-level usage rows, so the
+// snapshot must flag the pool for clients and a single-key 62 channel must keep
+// reporting its own windows.
+func TestGetCommandChannelUsageSnapshotFlagsPooledCommandChannel(t *testing.T) {
+	setupCommandGoControllerTestDB(t)
+	require.NoError(t, model.DB.Create(&model.Channel{
+		Id: 7603, Type: constant.ChannelTypeCommand, Key: "", Name: "pooled-62",
+		Status: common.ChannelStatusEnabled, Models: command.Model,
+	}).Error)
+	require.NoError(t, model.DB.Create(&model.CommandGoAccount{
+		ChannelId: 7603, Name: "pooled", ApiKey: "user_snapshot6201", Status: model.CommandGoAccountStatusActive,
+	}).Error)
+	require.NoError(t, model.DB.Create(&model.Channel{
+		Id: 7604, Type: constant.ChannelTypeCommand, Key: "channel-key", Name: "single-key-62",
+		Status: common.ChannelStatusEnabled, Models: command.Model,
+	}).Error)
+
+	tests := []struct {
+		name      string
+		channelID int
+		pooled    bool
+	}{
+		{name: "pooled channel", channelID: 7603, pooled: true},
+		{name: "single-key channel", channelID: 7604, pooled: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, recorder := newCommandGoHandlerContext(t, http.MethodGet, "/channel/usage", "",
+				gin.Params{{Key: "id", Value: strconv.Itoa(tt.channelID)}})
+
+			GetCommandChannelUsage(ctx)
+
+			var response struct {
+				Success bool                       `json:"success"`
+				Data    model.CommandUsageSnapshot `json:"data"`
+				Message string                     `json:"message"`
+			}
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+			require.True(t, response.Success, response.Message)
+			assert.Equal(t, tt.pooled, response.Data.Pooled)
+		})
+	}
+}
+
+// A channel-level override on a pooled Command (62) channel would write rows
+// nothing reads, so the endpoint refuses it; a single-key 62 channel keeps the
+// historical behaviour.
+func TestSetCommandChannelUsageOverrideRefusesPooledCommandChannel(t *testing.T) {
+	setupCommandGoControllerTestDB(t)
+	// The success path records a management audit, which looks the operator up
+	// through the user cache and writes to the log database. Pin both to this
+	// test's SQLite database so the case never depends on ambient Redis or log
+	// database configuration.
+	previousRedis := common.RedisEnabled
+	common.RedisEnabled = false
+	previousLogDB := model.LOG_DB
+	model.LOG_DB = model.DB
+	t.Cleanup(func() {
+		common.RedisEnabled = previousRedis
+		model.LOG_DB = previousLogDB
+	})
+	require.NoError(t, model.DB.AutoMigrate(&model.Log{}))
+	require.NoError(t, model.DB.Create(&model.Channel{
+		Id: 7605, Type: constant.ChannelTypeCommand, Key: "", Name: "pooled-62",
+		Status: common.ChannelStatusEnabled, Models: command.Model,
+	}).Error)
+	require.NoError(t, model.DB.Create(&model.CommandGoAccount{
+		ChannelId: 7605, Name: "pooled", ApiKey: "user_override6201", Status: model.CommandGoAccountStatusActive,
+	}).Error)
+	require.NoError(t, model.DB.Create(&model.Channel{
+		Id: 7606, Type: constant.ChannelTypeCommand, Key: "channel-key", Name: "single-key-62",
+		Status: common.ChannelStatusEnabled, Models: command.Model,
+	}).Error)
+
+	body := `{"five_hour_used_usd":0.5,"week_used_usd":0.5,"month_used_usd":0.5,"pool_used_usd":1.5}`
+
+	ctx, recorder := newCommandGoHandlerContext(t, http.MethodPut, "/channel/usage", body,
+		gin.Params{{Key: "id", Value: "7605"}})
+	SetCommandChannelUsageOverride(ctx)
+	assert.Contains(t, recorder.Body.String(), "managed by the shared account pool")
+
+	var pooledRows int64
+	require.NoError(t, model.DB.Model(&model.CommandChannelUsage{}).Where("channel_id = ?", 7605).Count(&pooledRows).Error)
+	assert.Zero(t, pooledRows, "a refused override must not create channel usage rows")
+
+	ctx, recorder = newCommandGoHandlerContext(t, http.MethodPut, "/channel/usage", body,
+		gin.Params{{Key: "id", Value: "7606"}})
+	SetCommandChannelUsageOverride(ctx)
+	assert.Contains(t, recorder.Body.String(), `"success":true`)
+
+	var stored model.CommandChannelUsage
+	require.NoError(t, model.DB.Where("channel_id = ?", 7606).First(&stored).Error)
+	assert.Equal(t, int64(500000), stored.FiveHourUsed)
 }

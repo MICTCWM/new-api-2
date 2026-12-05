@@ -72,6 +72,15 @@ const OpencodeUpstreamExhaustedMessage = "上游错误"
 // no_quota, or already attempted within this request's retry chain).
 const CommandGoPoolEmptyMessage = "Command Go 池内无可用账号"
 
+// UsesCommandAccountPool reports whether a channel type can be backed by the
+// shared commandcode.ai account pool (CommandGoAccount table). Command (62)
+// and Command Go (63) both aggregate several upstream accounts behind one
+// channel and store their keys in that pool; every other channel type keeps
+// keys on the channel row.
+func UsesCommandAccountPool(channelType int) bool {
+	return channelType == ChannelTypeCommand || channelType == ChannelTypeCommandGo
+}
+
 // Per-channel limit 429 messages (English, returned to API callers).
 const (
 	// ChannelConcurrencyLimitMessage is returned when the channel's active

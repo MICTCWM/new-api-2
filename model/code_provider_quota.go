@@ -180,10 +180,10 @@ func ReconcileCodeProviderQuotaChannel(channelID int, now int64) error {
 	if err != nil {
 		return err
 	}
-	// Command Go (63) is fully excluded from channel-level rolling quota. It must
-	// never be auto-disabled by this path; pool-account quota is handled
-	// separately by the command-go account pool.
-	if channel.Type == constant.ChannelTypeCommandGo {
+	// Command Go (63) and pool-served Command (62) are fully excluded from
+	// channel-level rolling quota. They must never be auto-disabled by this
+	// path; pool-account quota is handled separately by the account pool.
+	if ChannelUsesCommandAccountPool(channel) {
 		return nil
 	}
 	if channel.Type != constant.ChannelTypeOpencode && channel.Type != constant.ChannelTypeCommand {

@@ -196,10 +196,14 @@ func testChannelWithGroup(ctx context.Context, channel *model.Channel, testUserI
 		}
 	}
 
-	if channel.Type == constant.ChannelTypeCommandGo {
-		// Channel tests must not update the round-robin cursor or pool-account
-		// health counters; they only need an account to exercise the channel.
-		poolAccount, selectErr := service.PickCommandGoAccountForTest(channel.Id)
+	// Pool-served channels (Command Go 63, and Command 62 once accounts exist)
+	// take their key from the shared account pool. Channel tests must not update
+	// the round-robin cursor or pool-account health counters; they only need an
+	// account to exercise the channel. A Command (62) channel without a usable
+	// pool account falls back to its own key.
+	usesCommandPool := model.ChannelUsesCommandAccountPool(channel)
+	if usesCommandPool {
+		poolAccount, selectErr := service.FirstUsableCommandGoAccount(channel.Id)
 		if selectErr != nil {
 			return testResult{
 				context:     c,
@@ -207,7 +211,9 @@ func testChannelWithGroup(ctx context.Context, channel *model.Channel, testUserI
 				newAPIError: types.NewError(selectErr, types.ErrorCodeGetChannelFailed),
 			}
 		}
-		if poolAccount == nil {
+		if poolAccount != nil {
+			common.SetContextKey(c, constant.ContextKeyCommandGoAccountKey, poolAccount.ApiKey)
+		} else if channel.Type != constant.ChannelTypeCommand {
 			poolErr := errors.New(constant.CommandGoPoolEmptyMessage)
 			return testResult{
 				context:     c,
@@ -215,7 +221,6 @@ func testChannelWithGroup(ctx context.Context, channel *model.Channel, testUserI
 				newAPIError: types.NewErrorWithStatusCode(poolErr, types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry()),
 			}
 		}
-		common.SetContextKey(c, constant.ContextKeyCommandGoAccountKey, poolAccount.ApiKey)
 	}
 
 	// Determine relay format based on endpoint type or request path
@@ -1031,9 +1036,9 @@ func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, test
 		summary.Failed++
 	}
 
-	// Command Go channels have no channel-level quota; tests must not
+	// Pool-served channels have no channel-level quota; tests must not
 	// auto-disable or auto-enable them. Pool-account state is managed separately.
-	if channel.Type != constant.ChannelTypeCommandGo {
+	if !model.ChannelUsesCommandAccountPool(channel) {
 		if allowDisable && isChannelEnabled && shouldBanChannel && channel.GetAutoBan() {
 			processChannelError(result.context, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(result.context, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, nil)
 			summary.Disabled++

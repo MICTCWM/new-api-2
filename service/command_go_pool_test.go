@@ -431,7 +431,7 @@ func TestRecoverAndDeleteCommandGoAccounts(t *testing.T) {
 	assert.Equal(t, 0, summary.NoQuota)
 }
 
-func TestPickCommandGoAccountForTestDoesNotUpdateCursor(t *testing.T) {
+func TestFirstUsableCommandGoAccountDoesNotUpdateCursor(t *testing.T) {
 	setupCommandGoTestDB(t)
 	account := &model.CommandGoAccount{
 		ChannelId: 1, Name: "pick", ApiKey: "user_picktest1", Status: model.CommandGoAccountStatusActive,
@@ -439,7 +439,7 @@ func TestPickCommandGoAccountForTestDoesNotUpdateCursor(t *testing.T) {
 	}
 	require.NoError(t, model.DB.Create(account).Error)
 
-	picked, err := PickCommandGoAccountForTest(1)
+	picked, err := FirstUsableCommandGoAccount(1)
 	require.NoError(t, err)
 	require.NotNil(t, picked)
 	assert.Equal(t, account.Id, picked.Id)

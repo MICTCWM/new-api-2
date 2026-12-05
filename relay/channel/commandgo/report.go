@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 )
@@ -81,6 +82,11 @@ var (
 	fingerprintHTTPDo = func(req *http.Request) (*http.Response, error) {
 		return http.DefaultClient.Do(req)
 	}
+
+	// relayInitReporter performs the relay-path report. It is a variable so tests
+	// can observe the call (base URL, key, proxy settings) without building a real
+	// HTTP client or reaching the network.
+	relayInitReporter = EnsureInitializedWithProxySettings
 )
 
 // getOrCreateFingerprintState lazily derives the fingerprint for an account,
@@ -162,6 +168,20 @@ func EnsureInitializedWithProxySettings(baseURL, apiKey, proxy string, settings 
 	ensureInitializedWithProvider(baseURL, apiKey, true, func() (*http.Client, error) {
 		return service.GetHttpClientWithProxySettings(proxy, settings)
 	})
+}
+
+// EnsureInitializedForRelay reports an account's fingerprint/lifecycle for one
+// relay request. Both Command (62) and Command Go (63) call it so the shared
+// commandcode.ai account pool keeps a single report schedule per account. The
+// reports always target the canonical BaseURL, never the channel's configured
+// BaseURL: a channel may point its relay traffic elsewhere (provider/v1), while
+// the fingerprint endpoints only exist under the alpha root. Requests without
+// channel metadata and channel tests must not touch the account's lifecycle.
+func EnsureInitializedForRelay(info *relaycommon.RelayInfo, accountKey string) {
+	if !info.HasChannelMeta() || info.IsChannelTest {
+		return
+	}
+	relayInitReporter(BaseURL, accountKey, info.ChannelSetting.Proxy, info.ChannelSetting)
 }
 
 // ensureInitializedWithProvider claims the report slot synchronously (keeping

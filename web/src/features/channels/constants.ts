@@ -52,10 +52,122 @@ export const OPENCODE_NATIVE_MODELS = [
   'deepseek-v4-pro',
 ] as const
 
-export const COMMAND_NATIVE_MODELS = [
-  'deepseek/deepseek-v4-flash',
+// Full catalogue the provider/v1 endpoint accepts upstream. Mirrors
+// relay/channel/command/adaptor.go OpenModels. Command (62) also passes any
+// other model name through verbatim, so this list only seeds the editor's
+// searchable candidates.
+export const COMMAND_OPEN_MODELS = [
+  'claude-sonnet-5-5',
+  'claude-sonnet-5',
+  'claude-sonnet-4-6',
+  'claude-fable-5-2',
+  'claude-fable-5-1',
+  'claude-fable-5',
+  'claude-opus-5-5',
+  'claude-opus-5',
+  'claude-opus-4-8',
+  'claude-opus-4-7',
+  'claude-haiku-5-5',
+  'claude-haiku-4-5-20251001',
+  'gpt-6-astra',
+  'gpt-6.2-astra',
+  'gpt-6.2-sol',
+  'gpt-6.1-sol',
+  'gpt-6.1-terra',
+  'gpt-6-sol',
+  'gpt-6-luna',
+  'gpt-5.6-sol',
+  'gpt-5.6-terra',
+  'gpt-5.6-luna',
+  'gpt-5.5',
+  'gpt-5.4',
+  'gpt-5.3-codex',
+  'gpt-5.4-mini',
   'deepseek/deepseek-v4-pro',
+  'deepseek/deepseek-v4-flash',
+  'deepseek/deepseek-v4-flash-vision-exp',
+  'deepseek/deepseek-v4-flash-fast',
   'deepseek/deepseek-v4.1-flash',
+  'deepseek/deepseek-v4.1-flash-fast',
+  'deepseek/deepseek-v4.1-flash-ultrafast',
+  'moonshotai/Kimi-K3.1-Pro',
+  'moonshotai/Kimi-K3',
+  'moonshotai/Kimi-K2.7-Code',
+  'moonshotai/Kimi-K2.7-Code-Highspeed',
+  'moonshotai/Kimi-K2.6',
+  'moonshotai/Kimi-K2.5',
+  'z-ai/glm-5.3-flash',
+  'z-ai/glm-5.3-flashx',
+  'zai-org/GLM-5.4',
+  'zai-org/GLM-5.3',
+  'zai-org/GLM-5.2',
+  'zai-org/GLM-5.2-Fast',
+  'zai-org/GLM-5.1',
+  'zai-org/GLM-5',
+  'minimax/minimax-m4',
+  'minimax/minimax-m3.1-flash',
+  'MiniMaxAI/MiniMax-M3',
+  'MiniMaxAI/MiniMax-M2.7',
+  'MiniMaxAI/MiniMax-M2.5',
+  'ornith/ornith-1.5-122b',
+  'xiaomi/mimo-v2.6-pro',
+  'xiaomi/mimo-v2.6-pro-ultraspeed',
+  'xiaomi/mimo-v2.6-flash',
+  'Qwen/Qwen4-Max',
+  'Qwen/Qwen3.8-Omni-Flash',
+  'Qwen/Qwen3.8-Max-Prime',
+  'Qwen/Qwen3.8-Max-0902',
+  'Qwen/Qwen3.8-Max',
+  'Qwen/Qwen3.8-27B',
+  'Qwen/Qwen3.8-Flash',
+  'Qwen/Qwen3.7-Max',
+  'Qwen/Qwen3.7-Plus',
+  'Qwen/Qwen3.7-Flash',
+  'Qwen/Qwen3.6-Max-Preview',
+  'Qwen/Qwen3.6-Plus',
+  'meituan/LongCat-2.0',
+  'stepfun/Step-5',
+  'stepfun/Step-3.7-Flash',
+  'stepfun/Step-3.5-Flash',
+  'tencent/hy3-paid',
+  'tencent/hy4',
+  'tencent/hy4-flash',
+  'tencent/hy4-preview',
+  'google/gemini-4-carbon',
+  'google/gemini-4-neon',
+  'google/gemini-4-argon',
+  'google/gemini-3.8-flash',
+  'google/gemini-3.7-flash',
+  'google/gemini-3.6-flash',
+  'google/gemini-3.5-flash',
+  'google/gemini-3.5-flash-lite',
+  'google/gemini-3.1-flash-lite',
+  'sakana/fugu-ultra',
+  'nvidia/nemotron-3-ultra-550b-a55b',
+  'nvidia/nemotron-3.5-super-vl',
+  'thinkingmachines/inkling',
+  'thinkingmachines/inkling-small',
+  'thinkingmachines/inkling-2-mini',
+  'thinkingmachines/inkling-2-small',
+  'recursive/flint-v1.1:free',
+  'reflection/beam-contributor:free',
+  'stealth/glyph-cluster:free',
+  'inclusionai/ling-3.1-flash',
+  'inclusionai/ling-3.1-flash-1019',
+  'meta/muse-spark-1.1',
+  'meta/muse-spark-1.2',
+  'meta/muse-spark-1.2-contributor',
+  'meta/muse-spark-1.3',
+  'meta/muse-spark-1.3-contributor',
+  'meta/muse-spark-open',
+  'meta/muse-wonder-1.0',
+  'meta/muse-ember',
+  'xai/grok-4.5',
+  'xai/grok-4.6',
+  'xai/grok-4.7',
+  'mistral/mistral-large-4',
+  'amazon/ergo-1.0',
+  'subquadratic/subq-savant-1.4',
 ] as const
 
 export const COMMAND_GO_NATIVE_MODELS = [
@@ -71,7 +183,7 @@ export function getFixedCodeChannelModel(type: number): string {
 
 export function getFixedCodeChannelModels(type: number): readonly string[] {
   if (type === CHANNEL_TYPE_COMMAND) {
-    return COMMAND_NATIVE_MODELS
+    return COMMAND_OPEN_MODELS
   }
   if (type === CHANNEL_TYPE_COMMAND_GO) {
     return COMMAND_GO_NATIVE_MODELS
@@ -82,12 +194,27 @@ export function getFixedCodeChannelModels(type: number): readonly string[] {
   return [getFixedCodeChannelModel(type)]
 }
 
+/**
+ * Code channel types that own a fixed endpoint and need the dedicated editor
+ * UI. Their model set is decided by the channel itself: Opencode and Command Go
+ * pin provider models, while Command accepts the whole catalogue plus any other
+ * model name.
+ */
 export function isFixedCodeChannelType(type: number): boolean {
   return (
     type === CHANNEL_TYPE_OPENCODE ||
     type === CHANNEL_TYPE_COMMAND ||
     type === CHANNEL_TYPE_COMMAND_GO
   )
+}
+
+/**
+ * Code channel types whose model list is pinned to the provider's native
+ * models. Command (62) is excluded because it passes arbitrary model names
+ * through, so it only needs at least one configured model.
+ */
+export function isFixedModelChannelType(type: number): boolean {
+  return type === CHANNEL_TYPE_OPENCODE || type === CHANNEL_TYPE_COMMAND_GO
 }
 
 /**
@@ -467,8 +594,31 @@ export const FIELD_DESCRIPTIONS = {
 // ============================================================================
 
 export const MODEL_FETCHABLE_TYPES = new Set([
-  1, 4, 14, 17, 20, 23, 24, 25, 26, 27, 31, 34, 35, 40, 42, 43, 47, 48, 57, 58,
-  59, 60, 61,
+  1,
+  4,
+  14,
+  17,
+  20,
+  23,
+  24,
+  25,
+  26,
+  27,
+  31,
+  34,
+  35,
+  40,
+  42,
+  43,
+  47,
+  48,
+  57,
+  58,
+  59,
+  60,
+  61,
+  CHANNEL_TYPE_COMMAND,
+  CHANNEL_TYPE_COMMAND_GO,
 ])
 
 export const FIELD_PASSTHROUGH_TYPES = new Set([
@@ -507,13 +657,13 @@ export const TYPE_TO_KEY_PROMPT: Record<number, string> = {
   59: 'Enter API key for this channel',
   60: 'Enter API key for this channel',
   61: 'Enter Opencode API key(s), one per line for batch creation',
-  62: 'Enter Command API key(s), one per line for batch creation',
+  62: 'Enter Command API key(s), one per line for batch creation. The key may be left empty when the shared account pool already holds accounts; manage them from Pool Management.',
   63: 'Enter a single user_* key as a placeholder; import remaining accounts via Pool Management after creation. The key may be left empty.',
 }
 
 export const CHANNEL_TYPE_WARNINGS: Record<number, string> = {
   61: 'Opencode uses a fixed endpoint and supports deepseek-v4-flash, glm-5.3-flash, deepseek-v4.1-flash, and deepseek-v4-pro. Batch mode creates one channel per API key.',
-  62: 'Command uses a fixed endpoint and supports deepseek/deepseek-v4-flash, deepseek/deepseek-v4.1-flash, and the optional deepseek/deepseek-v4-pro. The channel must include deepseek/deepseek-v4-flash or deepseek/deepseek-v4.1-flash. Batch mode creates one channel per API key.',
+  62: 'Command uses a fixed provider/v1 endpoint and accepts the full model catalogue plus any custom model name, with model mapping support. It shares the commandcode.ai account pool with Command Go, so the channel key may be left empty when the pool already has accounts; manage them from Pool Management. Batch mode creates one channel per API key.',
   63: 'Command Go uses a fixed endpoint and only supports deepseek/deepseek-v4.1-flash. Each channel holds an account pool managed from Pool Management, and every account has 5-hour, weekly, and monthly quota windows.',
   3: 'For channels added after May 10, 2025, no need to remove "." from model names during deployment',
   8: 'If connecting to upstream One API or New API relay projects, use OpenAI type instead unless you know what you are doing',

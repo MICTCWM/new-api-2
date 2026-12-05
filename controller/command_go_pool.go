@@ -138,8 +138,9 @@ func commandGoAccountToDTO(account model.CommandGoAccount) commandGoAccountDTO {
 }
 
 // resolveCommandGoChannel parses :id, loads the channel and enforces that it is
-// a Command Go (type 63) channel. It writes the error response and returns
-// ok=false when validation fails.
+// a channel backed by the shared commandcode.ai account pool (Command type 62
+// or Command Go type 63). It writes the error response and returns ok=false when
+// validation fails.
 func resolveCommandGoChannel(c *gin.Context) (*model.Channel, bool) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
@@ -151,8 +152,8 @@ func resolveCommandGoChannel(c *gin.Context) (*model.Channel, bool) {
 		commandGoBadRequest(c, fmt.Sprintf("channel #%d not found", id))
 		return nil, false
 	}
-	if channel.Type != constant.ChannelTypeCommandGo {
-		commandGoBadRequest(c, fmt.Sprintf("channel #%d is not a Command Go channel", id))
+	if !constant.UsesCommandAccountPool(channel.Type) {
+		commandGoBadRequest(c, fmt.Sprintf("channel #%d is not a Command or Command Go channel", id))
 		return nil, false
 	}
 	return channel, true
@@ -408,6 +409,48 @@ func isCommandGoQuotaCode(code string) bool {
 type commandGoAttemptAccount struct {
 	id  uint
 	key string
+}
+
+// commandPoolAttempt is the outcome of resolving the shared account pool for a
+// single relay attempt.
+type commandPoolAttempt struct {
+	// pooled reports whether the channel serves its requests from the pool at
+	// all. Request-scoped attribution markers are only meaningful for those.
+	pooled bool
+	// account is the selected pool account, nil when the attempt must run on the
+	// channel's own key.
+	account *commandGoAttemptAccount
+	// poolEmpty reports a channel whose pool holds no usable account and that has
+	// no channel key to fall back on. Such a channel must be skipped instead of
+	// calling upstream.
+	poolEmpty bool
+}
+
+// resolveCommandPoolAttempt selects the shared pool account for one relay
+// attempt. Command Go (63) is always pool-served: an exhausted pool makes the
+// attempt fail over. Command (62) is pool-served only while accounts exist, and
+// falls back to its own channel key when every account is currently unusable, so
+// a legacy single-key channel keeps working unchanged. A pooled 62 channel with
+// no key of its own has nothing to fall back on and is reported as pool-empty.
+func resolveCommandPoolAttempt(channel *model.Channel) (commandPoolAttempt, error) {
+	if channel == nil || !model.ChannelUsesCommandAccountPool(channel) {
+		return commandPoolAttempt{}, nil
+	}
+	poolAccount, err := service.SelectCommandGoAccount(channel.Id)
+	if err != nil {
+		return commandPoolAttempt{pooled: true}, err
+	}
+	if poolAccount != nil {
+		return commandPoolAttempt{pooled: true, account: newCommandGoAttemptAccount(poolAccount)}, nil
+	}
+	// Command (62) falls back to its own channel key, but only when it has one.
+	// A pooled 62 channel may leave its key empty while accounts come from the
+	// pool, so an exhausted pool must fail like Command Go (63) instead of
+	// reaching the adaptor with no credential at all.
+	if channel.Type == constant.ChannelTypeCommand && strings.TrimSpace(channel.Key) != "" {
+		return commandPoolAttempt{pooled: true}, nil
+	}
+	return commandPoolAttempt{pooled: true, poolEmpty: true}, nil
 }
 
 func newCommandGoAttemptAccount(account *model.CommandGoAccount) *commandGoAttemptAccount {

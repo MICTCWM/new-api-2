@@ -217,9 +217,11 @@ describe('ChannelMutateDrawer create submit validation', () => {
     ).toBe(63)
   }, 30_000)
 
-  test('blocks creating a type 62 channel with an empty API key', async () => {
+  test('submits a type 62 channel with an empty API key', async () => {
     installApiFixtures()
-    const postSpy = vi.fn(async () => ({ data: { success: true } }))
+    const postSpy = vi.fn(async (_url: string, _payload?: unknown) => ({
+      data: { success: true },
+    }))
     apiClient.post = postSpy
     renderCreateDrawer()
 
@@ -231,11 +233,83 @@ describe('ChannelMutateDrawer create submit validation', () => {
       target: { value: 'Command channel' },
     })
 
-    expect(await screen.findByLabelText('API Key *')).toBeInTheDocument()
+    expect(await screen.findByLabelText('API Key')).toBeInTheDocument()
+    expect(screen.queryByLabelText('API Key *')).not.toBeInTheDocument()
+
+    const modelsInput = await screen.findByLabelText(
+      'Select models or add custom ones'
+    )
+    fireEvent.focus(modelsInput)
+    fireEvent.input(modelsInput, {
+      target: { value: 'gemini-4-neon' },
+      inputType: 'insertText',
+    })
+    fireEvent.click(
+      await screen.findByText('google/gemini-4-neon', undefined, {
+        timeout: 3000,
+      })
+    )
 
     fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
 
-    expect(await screen.findByText('API key is required')).toBeInTheDocument()
-    expect(postSpy).not.toHaveBeenCalled()
+    await waitFor(
+      () => {
+        expect(postSpy).toHaveBeenCalledTimes(1)
+      },
+      { timeout: 5000 }
+    )
+    const created = (
+      postSpy.mock.calls[0][1] as {
+        channel: { type: number; key: string; models: string }
+      }
+    ).channel
+    expect(created.type).toBe(62)
+    expect(created.key).toBeNull()
+    expect(created.models).toBe('google/gemini-4-neon')
+  }, 30_000)
+})
+
+describe('ChannelMutateDrawer Command model candidates', () => {
+  test('finds provider catalogue models in the model search', async () => {
+    installApiFixtures()
+    renderCreateDrawer()
+
+    const typeInput = await screen.findByPlaceholderText(
+      'Search channel type...'
+    )
+    fireEvent.change(typeInput, { target: { value: '62' } })
+
+    const modelsInput = await screen.findByLabelText(
+      'Select models or add custom ones'
+    )
+    fireEvent.focus(modelsInput)
+    fireEvent.input(modelsInput, {
+      target: { value: 'Kimi-K3' },
+      inputType: 'insertText',
+    })
+
+    expect(
+      await screen.findByText('moonshotai/Kimi-K3', undefined, {
+        timeout: 3000,
+      })
+    ).toBeVisible()
+  }, 30_000)
+
+  test('keeps the model quick actions enabled and fills no default model', async () => {
+    installApiFixtures()
+    renderCreateDrawer()
+
+    const typeInput = await screen.findByPlaceholderText(
+      'Search channel type...'
+    )
+    fireEvent.change(typeInput, { target: { value: '62' } })
+
+    expect(await screen.findByText('Selected 0')).toBeVisible()
+    expect(
+      await screen.findByRole('button', { name: 'Fill Related Models' })
+    ).toBeEnabled()
+    expect(
+      screen.getByRole('button', { name: 'Fill All Models' })
+    ).toBeEnabled()
   }, 30_000)
 })

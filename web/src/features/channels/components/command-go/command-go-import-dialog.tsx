@@ -34,6 +34,7 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 
 import { importCommandGoAccounts } from '../../api'
+import { CHANNEL_TYPE_COMMAND } from '../../constants'
 import {
   COMMAND_GO_IMPORT_LIMIT,
   commandGoAccountsQueryKey,
@@ -43,6 +44,7 @@ import {
 
 interface CommandGoImportDialogProps {
   channelId: number
+  channelType?: number
   open: boolean
   onOpenChange: (open: boolean) => void
 }
@@ -54,6 +56,8 @@ export function CommandGoImportDialog(props: CommandGoImportDialogProps) {
   const { keys, invalid } = extractCommandGoKeys(text)
   const keyCount = keys.length
   const tooManyKeys = keyCount > COMMAND_GO_IMPORT_LIMIT
+  // Command (62) shares this pool, so keep its labels free of the Go wording.
+  const isCommandChannel = props.channelType === CHANNEL_TYPE_COMMAND
 
   const importMutation = useMutation({
     mutationFn: async () => {
@@ -94,7 +98,11 @@ export function CommandGoImportDialog(props: CommandGoImportDialogProps) {
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
       <DialogContent className='sm:max-w-lg'>
         <DialogHeader>
-          <DialogTitle>{t('Import Command Go Accounts')}</DialogTitle>
+          <DialogTitle>
+            {isCommandChannel
+              ? t('Import Command Accounts')
+              : t('Import Command Go Accounts')}
+          </DialogTitle>
           <DialogDescription>
             {t(
               'Paste Command Code user_* keys, one per line. Up to 50 keys per import.'
@@ -108,7 +116,11 @@ export function CommandGoImportDialog(props: CommandGoImportDialogProps) {
             rows={10}
             className='font-mono text-xs'
             placeholder={t('user_xxx')}
-            aria-label={t('Command Go API keys')}
+            aria-label={
+              isCommandChannel
+                ? t('Command API keys')
+                : t('Command Go API keys')
+            }
           />
           <div className='flex items-center justify-between text-xs'>
             <span className='text-muted-foreground'>

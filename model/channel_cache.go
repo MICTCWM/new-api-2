@@ -507,9 +507,11 @@ func CodeProviderChannelHasCapacity(channel *Channel, modelName string, now int6
 		}
 		return available, err
 	}
-	// Command Go (63) is excluded from Command channel-level quota. Only
-	// concurrency is enforced; pool-account quota is handled by the account pool.
-	if channel.Type == constant.ChannelTypeCommandGo {
+	// Command Go (63) is always pool-served and Command (62) becomes pool-served
+	// once accounts are imported. Pool-served channels are excluded from
+	// Command channel-level quota: only concurrency is enforced, because the
+	// upstream quota belongs to the individual pool accounts.
+	if ChannelUsesCommandAccountPool(channel) {
 		if checkRPM {
 			return CommandGoChannelHasConcurrencyCapacity(channel, now)
 		}

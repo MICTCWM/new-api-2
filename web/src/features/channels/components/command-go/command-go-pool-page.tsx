@@ -68,7 +68,10 @@ type ConfirmTarget =
   | { kind: 'delete-status'; status: 'error' | 'no_quota' }
   | null
 
-export function CommandGoPoolPage(props: { channelId: number }) {
+export function CommandGoPoolPage(props: {
+  channelId: number
+  channelType?: number
+}) {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const router = useRouter()
@@ -206,8 +209,11 @@ export function CommandGoPoolPage(props: { channelId: number }) {
   const refreshBusy =
     refreshAllMutation.isPending || refreshAccountMutation.isPending
   const channel = channelQuery.data?.data
-  const channelName = channel?.name || t('Command Go')
-  const channelType = channel?.type ?? CHANNEL_TYPE_COMMAND_GO
+  // Command (62) and Command Go (63) share this pool page. The channel request
+  // settles the type; the route hint only covers the moment before it resolves.
+  const channelType =
+    channel?.type ?? props.channelType ?? CHANNEL_TYPE_COMMAND_GO
+  const channelName = channel?.name || t(getChannelTypeLabel(channelType))
   const allSelected = accounts.length > 0 && selected.length === accounts.length
 
   // Drop stale selections after the list refreshes.
@@ -487,6 +493,7 @@ export function CommandGoPoolPage(props: { channelId: number }) {
 
       <CommandGoImportDialog
         channelId={channelId}
+        channelType={channelType}
         open={importOpen}
         onOpenChange={setImportOpen}
       />

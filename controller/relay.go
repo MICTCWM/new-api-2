@@ -434,35 +434,45 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			channelConcurrencyReserved = true
 		}
 		var commandGoAccount *commandGoAttemptAccount
-		if channel.Type == constant.ChannelTypeCommandGo {
+		// Command Go (63) always resolves its key from the shared account pool.
+		// Command (62) joins pool mode only once accounts have been imported, so a
+		// plain single-key 62 channel keeps its historical behaviour untouched.
+		poolAttempt, poolErr := resolveCommandPoolAttempt(channel)
+		if poolErr != nil {
+			if concurrencyReserved {
+				releaseOpencodeConcurrency(c, channel.Type, channel.Id)
+				concurrencyReserved = false
+			}
+			newAPIError = types.NewError(poolErr, types.ErrorCodeGetChannelFailed)
+			break
+		}
+		if poolAttempt.pooled {
 			// Reset per-attempt attribution markers. They are set by the adaptor
 			// only if an upstream HTTP request is actually issued.
 			c.Set(string(constant.ContextKeyCommandGoUpstreamAttempted), false)
 			c.Set(string(constant.ContextKeyCommandGoStreamFailure), nil)
-			poolAccount, selectErr := service.SelectCommandGoAccount(channel.Id)
-			if selectErr != nil {
-				if concurrencyReserved {
-					releaseOpencodeConcurrency(c, channel.Type, channel.Id)
-					concurrencyReserved = false
-				}
-				newAPIError = types.NewError(selectErr, types.ErrorCodeGetChannelFailed)
-				break
+		}
+		if poolAttempt.poolEmpty {
+			// The channel itself is healthy but has no usable pool account: never
+			// call upstream, exclude the channel and try the next one.
+			if concurrencyReserved {
+				releaseOpencodeConcurrency(c, channel.Type, channel.Id)
+				concurrencyReserved = false
 			}
-			if poolAccount == nil {
-				// The channel itself is healthy but has no usable pool account:
-				// never call upstream, exclude the channel and try the next one.
-				if concurrencyReserved {
-					releaseOpencodeConcurrency(c, channel.Type, channel.Id)
-					concurrencyReserved = false
-				}
-				commandGoPoolEmpty = true
-				commandGoPoolEmptyErr = types.NewErrorWithStatusCode(errors.New(constant.CommandGoPoolEmptyMessage), types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
-				relayInfo.LastError = commandGoPoolEmptyErr
-				newAPIError = commandGoPoolEmptyErr
-				continue
-			}
-			common.SetContextKey(c, constant.ContextKeyCommandGoAccountKey, poolAccount.ApiKey)
-			commandGoAccount = newCommandGoAttemptAccount(poolAccount)
+			commandGoPoolEmpty = true
+			commandGoPoolEmptyErr = types.NewErrorWithStatusCode(errors.New(constant.CommandGoPoolEmptyMessage), types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+			relayInfo.LastError = commandGoPoolEmptyErr
+			newAPIError = commandGoPoolEmptyErr
+			continue
+		}
+		if poolAttempt.account != nil {
+			common.SetContextKey(c, constant.ContextKeyCommandGoAccountKey, poolAttempt.account.key)
+			commandGoAccount = poolAttempt.account
+		} else if poolAttempt.pooled {
+			// A pooled Command (62) channel fell back to its own key: clear any
+			// account key inherited from a previous attempt so the channel key is
+			// used and no pool-account state is written for this attempt.
+			common.SetContextKey(c, constant.ContextKeyCommandGoAccountKey, "")
 		}
 		addUsedChannel(c, channel.Id)
 		service.SetConnectionChannel(relayInfo.RequestId, channel.Id)
@@ -575,10 +585,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 		relayInfo.LastError = newAPIError
 
-		// Command Go has no channel-level quota; failures belong to the pool
-		// account. Do not auto-disable/re-enable the channel here. Exhausting the
-		// pool falls through to the normal channel switch/fallback chain.
-		if channel.Type != constant.ChannelTypeCommandGo {
+		// A pool-served channel has no channel-level quota; failures belong to
+		// the pool account. Do not auto-disable/re-enable the channel here.
+		// Exhausting the pool falls through to the normal channel switch/fallback
+		// chain. A Command (62) channel that fell back to its own key reports no
+		// pool account and is still processed as an ordinary channel.
+		if commandGoAccount == nil {
 			processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, relayInfo)
 		}
 		isCodeProviderChannel := channel.Type == constant.ChannelTypeOpencode || channel.Type == constant.ChannelTypeCommand || channel.Type == constant.ChannelTypeCommandGo

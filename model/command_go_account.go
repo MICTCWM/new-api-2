@@ -7,11 +7,15 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"gorm.io/gorm"
 )
 
-// Command Go 渠道账号池：一个渠道（constant.ChannelTypeCommandGo）下挂多个
-// commandcode.ai 的 Go 账号，每个账号持有一把 user_* 上游密钥。
+// Command 渠道账号池：一个使用账号池的渠道（Command 62 / Command Go 63）
+// 下挂多个 commandcode.ai 账号，每个账号持有一把 user_* 上游密钥。
+// "是否使用账号池"统一由 constant.UsesCommandAccountPool 判定，本文件不
+// 重复判断渠道类型。
 //
 // ApiKey 沿用项目对渠道密钥的存储惯例：明文存储（Channel.Key 同样明文），
 // 不做额外加密。若后续引入密钥加密，需在此统一处理读写。
@@ -27,7 +31,8 @@ const (
 	CommandGoAccountFailureThreshold = 20
 )
 
-// CommandGoAccount 是 Command Go 池中的单个上游账号。
+// CommandGoAccount 是渠道账号池中的单个上游账号。表名与结构保持不变：
+// Command (62) 与 Command Go (63) 共用同一张池表。
 type CommandGoAccount struct {
 	Id                  uint   `json:"id" gorm:"primaryKey"`
 	ChannelId           int    `json:"channel_id" gorm:"not null;index;uniqueIndex:idx_command_go_channel_api_key,priority:1"`
@@ -124,6 +129,44 @@ func CountCommandGoAccountsByChannel(channelID int) (int64, error) {
 	return count, nil
 }
 
+// ChannelUsesCommandAccountPool reports whether requests to this channel are
+// currently served by the shared account pool instead of the channel key.
+//
+// Command Go (63) is always pool-served: its key field is only a placeholder.
+// Command (62) keeps working as a single-key channel and joins pool mode as
+// soon as at least one account has been imported, so historical 62 channels
+// need no migration. Any lookup failure falls back to single-key mode instead
+// of failing the request.
+func ChannelUsesCommandAccountPool(channel *Channel) bool {
+	return channelUsesCommandAccountPool(DB, channel)
+}
+
+// channelUsesCommandAccountPool is the transaction-aware form of
+// ChannelUsesCommandAccountPool. Callers already inside a transaction must pass
+// that transaction so the account lookup reuses the same connection instead of
+// opening a second one.
+func channelUsesCommandAccountPool(db *gorm.DB, channel *Channel) bool {
+	if channel == nil || !constant.UsesCommandAccountPool(channel.Type) {
+		return false
+	}
+	if channel.Type == constant.ChannelTypeCommandGo {
+		return true
+	}
+	if db == nil || !db.Migrator().HasTable(&CommandGoAccount{}) {
+		return false
+	}
+	// Existence is enough and cheaper than counting: routing only needs to know
+	// whether the channel has joined pool mode at all. Unusable accounts are
+	// filtered out later by SelectCommandGoAccount.
+	var account CommandGoAccount
+	err := db.Select("id").Where("channel_id = ?", channel.Id).Limit(1).Find(&account).Error
+	if err != nil {
+		common.SysError(fmt.Sprintf("failed to look up command pool accounts for channel #%d: %v", channel.Id, err))
+		return false
+	}
+	return account.Id > 0
+}
+
 func FindCommandGoAccountsByApiKeys(channelID int, apiKeys []string) ([]CommandGoAccount, error) {
 	if len(apiKeys) == 0 {
 		return nil, nil
@@ -191,10 +234,13 @@ func SelectCommandGoAccount(channelID int) (*CommandGoAccount, error) {
 	return selected, nil
 }
 
-// PickCommandGoAccountForTest selects a usable account without touching the
-// round-robin cursor or first-failure counters. Channel tests must not affect
-// pool-account health accounting.
-func PickCommandGoAccountForTest(channelID int) (*CommandGoAccount, error) {
+// FirstUsableCommandGoAccount selects the first usable account for a channel
+// (status=active and either quota_available or never refreshed) without touching
+// the round-robin cursor or any account health counter. Read-only callers —
+// quota display, channel tests — need an account to look at, not to consume;
+// only SelectCommandGoAccount advances the cursor for real relay traffic.
+// Returns (nil, nil) when the pool holds no usable account.
+func FirstUsableCommandGoAccount(channelID int) (*CommandGoAccount, error) {
 	var account CommandGoAccount
 	err := DB.Where("channel_id = ? AND status = ? AND (quota_available = ? OR last_refreshed_at = 0)",
 		channelID, CommandGoAccountStatusActive, true).

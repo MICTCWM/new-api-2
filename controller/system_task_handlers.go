@@ -77,7 +77,9 @@ func (commandGoPoolRefreshHandler) Run(ctx context.Context, task *model.SystemTa
 			finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, map[string]int{"refreshed": refreshed, "failed": failed}, ctx.Err())
 			return
 		}
-		if channel == nil || channel.Type != constant.ChannelTypeCommandGo {
+		// Pool-served channels refresh every imported account; a Command (62)
+		// channel that never joined pool mode has nothing to refresh.
+		if channel == nil || !constant.UsesCommandAccountPool(channel.Type) {
 			continue
 		}
 		if channel.Status != common.ChannelStatusEnabled && channel.Status != common.ChannelStatusAutoDisabled {

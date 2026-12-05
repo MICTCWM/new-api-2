@@ -55,7 +55,17 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function installApiFixtures(options: { withAccount?: boolean } = {}) {
+function installApiFixtures(
+  options: {
+    withAccount?: boolean
+    channelId?: number
+    channelType?: number
+    channelName?: string
+    failChannel?: boolean
+  } = {}
+) {
+  const channelId = options.channelId ?? 63
+  const channelType = options.channelType ?? 63
   const accounts = options.withAccount
     ? [
         {
@@ -77,15 +87,22 @@ function installApiFixtures(options: { withAccount?: boolean } = {}) {
       ]
     : []
   apiClient.get = async (url: string) => {
-    if (url === '/api/channel/63') {
+    if (url === `/api/channel/${channelId}`) {
+      if (options.failChannel) {
+        throw new Error('channel request failed')
+      }
       return {
         data: {
           success: true,
-          data: { id: 63, name: 'Command Go pool', type: 63 },
+          data: {
+            id: channelId,
+            name: options.channelName ?? 'Command Go pool',
+            type: channelType,
+          },
         },
       }
     }
-    if (url === '/api/channel/63/commandgo/accounts') {
+    if (url === `/api/channel/${channelId}/commandgo/accounts`) {
       return {
         data: {
           success: true,
@@ -105,16 +122,54 @@ function installApiFixtures(options: { withAccount?: boolean } = {}) {
   }
 }
 
-function renderPoolPage() {
+function renderPoolPage(channelId = 63, channelType?: number) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   return render(
     <QueryClientProvider client={queryClient}>
-      <CommandGoPoolPage channelId={63} />
+      <CommandGoPoolPage channelId={channelId} channelType={channelType} />
     </QueryClientProvider>
   )
 }
+
+describe('CommandGoPoolPage channel header', () => {
+  test('shows the channel name and Command type for a type 62 pool', async () => {
+    installApiFixtures({
+      channelId: 62,
+      channelType: 62,
+      channelName: 'Command pool channel',
+    })
+    renderPoolPage(62, 62)
+
+    expect(await screen.findByText('Command pool channel')).toBeVisible()
+    expect(screen.getByText('Command')).toBeVisible()
+    expect(screen.queryByText('Command Go')).toBeNull()
+  })
+
+  test('falls back to the route channel type while the channel request is pending', async () => {
+    installApiFixtures({ channelId: 62, channelType: 62, failChannel: true })
+    renderPoolPage(62, 62)
+
+    expect(
+      await screen.findByText('Command', {
+        selector: '[data-slot="badge"]',
+      })
+    ).toBeVisible()
+    expect(screen.queryByText('Command Go')).toBeNull()
+  })
+
+  test('keeps the Command Go header for a pool URL without a type hint', async () => {
+    installApiFixtures({ channelId: 63, channelType: 63 })
+    renderPoolPage(63)
+
+    expect(
+      await screen.findByText('Command Go', {
+        selector: '[data-slot="badge"]',
+      })
+    ).toBeVisible()
+  })
+})
 
 describe('CommandGoPoolPage dialogs', () => {
   test('opens the import dialog when Import Accounts is clicked', async () => {

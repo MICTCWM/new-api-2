@@ -56,6 +56,11 @@ function fixedCodeChannelModels(
   models: string,
   modelMapping: string | undefined
 ): string {
+  if (type === CHANNEL_TYPE_COMMAND) {
+    // Command forwards any model name verbatim, so the configured list is kept
+    // as-is and no default model is injected.
+    return formatModelsArray(parseModelsString(models))
+  }
   const nativeModels = getFixedCodeChannelModels(type)
   const fixedModel = nativeModels[0]
   const mappingSources = new Set(extractMappingSourceModels(modelMapping || ''))
@@ -63,18 +68,6 @@ function fixedCodeChannelModels(
   const selectedModels = parseModelsString(models).filter((model) =>
     allowedModels.has(model)
   )
-  if (type === CHANNEL_TYPE_COMMAND) {
-    // v4-pro 为可选附加模型；v4-flash 与 v4.1-flash 均可自由保留或移除，
-    // 只要渠道至少包含 Flash 或 V4.1 Flash 之一。
-    const result = [...selectedModels]
-    const hasPrimary =
-      result.includes(fixedModel) ||
-      result.includes('deepseek/deepseek-v4.1-flash')
-    if (!hasPrimary) {
-      result.unshift(fixedModel)
-    }
-    return formatModelsArray(result)
-  }
   if (type === CHANNEL_TYPE_COMMAND_GO) {
     // Command Go 仅有 v4.1 Flash 一个原生模型，缺省时补回。
     if (selectedModels.includes(fixedModel)) {
@@ -414,58 +407,50 @@ export const channelFormSchema = z
         )
       }
       const configuredModels = parseModelsString(data.models)
-      const mappingSources = new Set(
-        extractMappingSourceModels(data.model_mapping || '')
-      )
-      const invalidModels = configuredModels.filter(
-        (model) =>
-          !getFixedCodeChannelModels(data.type).includes(model) &&
-          !mappingSources.has(model)
-      )
-      let fixedModelError =
-        'Opencode supports deepseek-v4-flash, glm-5.3-flash, deepseek-v4.1-flash, deepseek-v4-pro, and model mapping source models'
       if (data.type === CHANNEL_TYPE_COMMAND) {
-        fixedModelError =
-          'Command supports Flash, Pro, V4.1 Flash, and model mapping source models'
-      } else if (data.type === CHANNEL_TYPE_COMMAND_GO) {
-        fixedModelError =
-          'Command Go supports deepseek/deepseek-v4.1-flash and model mapping source models'
-      }
-      if (invalidModels.length > 0) {
-        addRequiredIssue(ctx, 'models', fixedModelError)
-      }
-      if (data.type === CHANNEL_TYPE_COMMAND) {
-        // Command 必须包含 Flash 或 V4.1 Flash 之一；Pro 为可选附加模型。
-        const hasPrimaryModel =
-          configuredModels.includes(getFixedCodeChannelModel(data.type)) ||
-          configuredModels.includes('deepseek/deepseek-v4.1-flash')
-        if (!hasPrimaryModel) {
-          addRequiredIssue(
-            ctx,
-            'models',
-            'Command must include deepseek/deepseek-v4-flash or deepseek/deepseek-v4.1-flash'
-          )
-        }
-      } else if (data.type === CHANNEL_TYPE_COMMAND_GO) {
-        if (!configuredModels.includes(getFixedCodeChannelModel(data.type))) {
-          addRequiredIssue(
-            ctx,
-            'models',
-            'Command Go must include deepseek/deepseek-v4.1-flash'
-          )
+        // Command accepts any model name, so only require one configured model.
+        if (configuredModels.length === 0) {
+          addRequiredIssue(ctx, 'models', ERROR_MESSAGES.REQUIRED_MODELS)
         }
       } else {
-        const hasNativeModel = configuredModels.some((model) =>
-          (getFixedCodeChannelModels(data.type) as readonly string[]).includes(
-            model
-          )
+        const mappingSources = new Set(
+          extractMappingSourceModels(data.model_mapping || '')
         )
-        if (!hasNativeModel) {
-          addRequiredIssue(
-            ctx,
-            'models',
-            'Opencode must include deepseek-v4-flash, glm-5.3-flash, deepseek-v4.1-flash, or deepseek-v4-pro'
+        const invalidModels = configuredModels.filter(
+          (model) =>
+            !getFixedCodeChannelModels(data.type).includes(model) &&
+            !mappingSources.has(model)
+        )
+        let fixedModelError =
+          'Opencode supports deepseek-v4-flash, glm-5.3-flash, deepseek-v4.1-flash, deepseek-v4-pro, and model mapping source models'
+        if (data.type === CHANNEL_TYPE_COMMAND_GO) {
+          fixedModelError =
+            'Command Go supports deepseek/deepseek-v4.1-flash and model mapping source models'
+        }
+        if (invalidModels.length > 0) {
+          addRequiredIssue(ctx, 'models', fixedModelError)
+        }
+        if (data.type === CHANNEL_TYPE_COMMAND_GO) {
+          if (!configuredModels.includes(getFixedCodeChannelModel(data.type))) {
+            addRequiredIssue(
+              ctx,
+              'models',
+              'Command Go must include deepseek/deepseek-v4.1-flash'
+            )
+          }
+        } else {
+          const hasNativeModel = configuredModels.some((model) =>
+            (
+              getFixedCodeChannelModels(data.type) as readonly string[]
+            ).includes(model)
           )
+          if (!hasNativeModel) {
+            addRequiredIssue(
+              ctx,
+              'models',
+              'Opencode must include deepseek-v4-flash, glm-5.3-flash, deepseek-v4.1-flash, or deepseek-v4-pro'
+            )
+          }
         }
       }
     }

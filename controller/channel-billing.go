@@ -565,7 +565,9 @@ func UpdateChannelBalance(c *gin.Context) {
 		})
 		return
 	}
-	if channel.Type == constant.ChannelTypeCommandGo {
+	// Pool-served channels refresh their accounts instead of querying a channel
+	// balance: Command Go (63) always, Command (62) once accounts are imported.
+	if model.ChannelUsesCommandAccountPool(channel) {
 		refreshed, failures := service.RefreshAllCommandGoAccounts(c.Request.Context(), id)
 		if failures == nil {
 			failures = []service.CommandGoRefreshFailure{}
@@ -616,10 +618,13 @@ func updateAllChannelsBalance() error {
 		if channel.ChannelInfo.IsMultiKey {
 			continue // skip multi-key channels
 		}
-		if channel.Type == constant.ChannelTypeCommandGo {
+		// Pool-served channels refresh their accounts rather than querying a
+		// channel balance; a Command (62) channel without accounts keeps the
+		// ordinary balance path.
+		if model.ChannelUsesCommandAccountPool(channel) {
 			count, countErr := service.CountCommandGoAccountsByChannel(channel.Id)
 			if countErr != nil {
-				common.SysError(fmt.Sprintf("failed to count Command Go accounts for channel #%d: %v", channel.Id, countErr))
+				common.SysError(fmt.Sprintf("failed to count Command pool accounts for channel #%d: %v", channel.Id, countErr))
 				continue
 			}
 			if count == 0 {

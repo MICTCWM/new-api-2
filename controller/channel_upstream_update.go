@@ -366,7 +366,9 @@ func getFetchModelsResponseBody(method string, requestURL string, channel *model
 func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 	if channel != nil && (channel.Type == constant.ChannelTypeOpencode || channel.Type == constant.ChannelTypeCommand || channel.Type == constant.ChannelTypeCommandGo) {
 		if channel.Type == constant.ChannelTypeCommand {
-			return []string{command.Model, command.ProModel, command.V41Model}, nil
+			// Command (62) now serves the full provider/v1 model catalogue
+			// instead of three fixed models.
+			return command.OpenModels, nil
 		}
 		if channel.Type == constant.ChannelTypeCommandGo {
 			return commandgo.ModelList, nil

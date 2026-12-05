@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/relay/channel/command"
+	"github.com/QuantumNous/new-api/relay/channel/commandgo"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
@@ -238,18 +239,23 @@ func TestValidateCommandChannelAllowsModelMappingSources(t *testing.T) {
 
 func TestValidateCommandChannelModelCombinations(t *testing.T) {
 	tests := []struct {
-		name    string
-		models  string
-		wantErr string
+		name   string
+		models string
+		want   string
 	}{
-		{name: "v4 flash only", models: command.Model},
-		{name: "v41 flash only", models: command.V41Model},
-		{name: "v4 flash with pro", models: command.Model + "," + command.ProModel},
-		{name: "v41 flash with v4 flash", models: command.V41Model + "," + command.Model},
-		{name: "v41 flash with pro", models: command.V41Model + "," + command.ProModel},
-		{name: "v4 flash with pro and v41 flash", models: command.Model + "," + command.ProModel + "," + command.V41Model},
-		{name: "pro only", models: command.ProModel, wantErr: "must include the fixed model"},
-		{name: "unknown model only", models: "unknown-model", wantErr: "only supports Flash, Pro, V4.1 Flash"},
+		{name: "v4 flash only", models: command.Model, want: command.Model},
+		{name: "v41 flash only", models: command.V41Model, want: command.V41Model},
+		{name: "v4 flash with pro", models: command.Model + "," + command.ProModel, want: command.Model + "," + command.ProModel},
+		{name: "v41 flash with v4 flash", models: command.V41Model + "," + command.Model, want: command.V41Model + "," + command.Model},
+		{name: "v41 flash with pro", models: command.V41Model + "," + command.ProModel, want: command.V41Model + "," + command.ProModel},
+		{name: "v4 flash with pro and v41 flash", models: command.Model + "," + command.ProModel + "," + command.V41Model, want: command.Model + "," + command.ProModel + "," + command.V41Model},
+		// Command (62) is opened up to the whole provider/v1 catalogue: no model
+		// has to be a fixed native model any more.
+		{name: "pro only", models: command.ProModel, want: command.ProModel},
+		{name: "unknown model only", models: "unknown-model", want: "unknown-model"},
+		{name: "catalogued model from another vendor", models: "claude-sonnet-5", want: "claude-sonnet-5"},
+		{name: "models with surrounding spaces are trimmed", models: " claude-opus-5 , claude-haiku-5-5 ", want: "claude-opus-5,claude-haiku-5-5"},
+		{name: "duplicates are collapsed", models: "claude-opus-5,claude-opus-5", want: "claude-opus-5"},
 	}
 
 	for _, tt := range tests {
@@ -260,18 +266,73 @@ func TestValidateCommandChannelModelCombinations(t *testing.T) {
 				Models: tt.models,
 			}
 
-			err := validateChannel(channel, true)
-			if tt.wantErr != "" {
-				require.ErrorContains(t, err, tt.wantErr)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tt.models, channel.Models)
+			require.NoError(t, validateChannel(channel, true))
+			assert.Equal(t, tt.want, channel.Models)
 		})
 	}
 }
 
-func TestValidateCommandChannelRequiresFixedModelWithMappingSources(t *testing.T) {
+func TestValidateCommandChannelAllowsAnyModelWithoutMapping(t *testing.T) {
+	channel := &model.Channel{
+		Type:   constant.ChannelTypeCommand,
+		Key:    "command-key",
+		Models: "gpt-6-astra,deepseek/deepseek-v4-flash",
+	}
+
+	require.NoError(t, validateChannel(channel, true))
+	assert.Equal(t, "gpt-6-astra,deepseek/deepseek-v4-flash", channel.Models)
+	require.NotNil(t, channel.BaseURL)
+	assert.Equal(t, command.BaseURL, *channel.BaseURL)
+}
+
+func TestValidateCommandChannelRequiresAtLeastOneModel(t *testing.T) {
+	// An empty model list is backfilled with the default model so the channel
+	// stays usable.
+	backfilled := &model.Channel{
+		Type:   constant.ChannelTypeCommand,
+		Key:    "command-key",
+		Models: "",
+	}
+	require.NoError(t, validateChannel(backfilled, true))
+	assert.Equal(t, command.Model, backfilled.Models)
+
+	// A model list made only of separators/whitespace has no usable model.
+	empty := &model.Channel{
+		Type:   constant.ChannelTypeCommand,
+		Key:    "command-key",
+		Models: " , ",
+	}
+	require.ErrorContains(t, validateChannel(empty, true), "must have at least one model")
+}
+
+func TestValidateCommandChannelAcceptsEmptyKey(t *testing.T) {
+	// Both Command (62) and Command Go (63) take their keys from the shared
+	// account pool, so an empty key is valid when the channel is created.
+	tests := []struct {
+		name        string
+		channelType int
+		models      string
+	}{
+		{name: "command", channelType: constant.ChannelTypeCommand, models: "claude-sonnet-5"},
+		{name: "command go", channelType: constant.ChannelTypeCommandGo, models: commandgo.Model},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			channel := &model.Channel{Type: tt.channelType, Key: "", Models: tt.models}
+			require.NoError(t, validateChannel(channel, true))
+		})
+	}
+
+	// Opencode (61) still manages keys per channel and must reject an empty key.
+	opencode := &model.Channel{
+		Type:   constant.ChannelTypeOpencode,
+		Key:    "",
+		Models: "deepseek-v4-flash",
+	}
+	require.ErrorContains(t, validateChannel(opencode, true), "opencode API key cannot be empty")
+}
+
+func TestValidateCommandChannelAcceptsMappingSourceAsOnlyModel(t *testing.T) {
 	mapping := `{"client-model":"deepseek/deepseek-v4-flash"}`
 	channel := &model.Channel{
 		Type:         constant.ChannelTypeCommand,
@@ -280,19 +341,22 @@ func TestValidateCommandChannelRequiresFixedModelWithMappingSources(t *testing.T
 		ModelMapping: &mapping,
 	}
 
-	require.ErrorContains(t, validateChannel(channel, true), "must include the fixed model")
+	// A mapping source is a legitimate client-facing model, and Command (62) no
+	// longer requires a fixed native model alongside it.
+	require.NoError(t, validateChannel(channel, true))
+	assert.Equal(t, "client-model", channel.Models)
 }
 
-func TestValidateCommandChannelRejectsUnmappedModels(t *testing.T) {
-	mapping := `{"client-model":"deepseek/deepseek-v4-flash"}`
+func TestValidateCommandChannelKeepsModelMappingJSONValidation(t *testing.T) {
+	mapping := `{"client-model":`
 	channel := &model.Channel{
 		Type:         constant.ChannelTypeCommand,
 		Key:          "command-key",
-		Models:       "deepseek/deepseek-v4-flash,unsupported-model",
+		Models:       "client-model",
 		ModelMapping: &mapping,
 	}
 
-	require.ErrorContains(t, validateChannel(channel, true), "model mapping source models")
+	require.ErrorContains(t, validateChannel(channel, true), "model mapping must be valid JSON")
 }
 
 func TestResponsesCompactChannelSupport(t *testing.T) {

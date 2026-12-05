@@ -11,6 +11,8 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel/command"
+	"github.com/QuantumNous/new-api/relay/channel/commandgo"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -415,6 +417,28 @@ func TestFetchNewAPIModelsUsesOpenAIContract(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, []string{"gpt-5", "gpt-5-mini"}, models)
+}
+
+func TestFetchCommandChannelReturnsFullCatalogue(t *testing.T) {
+	channel := &model.Channel{Type: constant.ChannelTypeCommand}
+
+	models, err := fetchChannelUpstreamModelIDs(channel)
+
+	require.NoError(t, err)
+	require.Equal(t, command.OpenModels, models)
+	require.Len(t, models, 111)
+	for _, nativeModel := range []string{command.Model, command.ProModel, command.V41Model} {
+		require.Contains(t, models, nativeModel)
+	}
+}
+
+func TestFetchCommandGoChannelKeepsSingleModel(t *testing.T) {
+	channel := &model.Channel{Type: constant.ChannelTypeCommandGo}
+
+	models, err := fetchChannelUpstreamModelIDs(channel)
+
+	require.NoError(t, err)
+	require.Equal(t, commandgo.ModelList, models)
 }
 
 func TestNormalizeModelNames(t *testing.T) {

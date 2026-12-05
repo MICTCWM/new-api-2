@@ -215,6 +215,7 @@ export interface CommandUsageSnapshot {
   v41_pool?: OpencodeUsageWindow
   pro_pool?: OpencodeUsageWindow
   split_pools?: boolean
+  pooled?: boolean
   flash_pool_active?: boolean
   v41_pool_active?: boolean
   pro_pool_active?: boolean

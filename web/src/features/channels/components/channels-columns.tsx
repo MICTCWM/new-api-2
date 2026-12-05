@@ -428,6 +428,18 @@ export function CodeProviderUsageCell({ channel }: { channel: Channel }) {
 
   const usage = data.data
   const commandUsage = isCommand ? (usage as CommandUsageSnapshot) : undefined
+  if (commandUsage?.pooled === true) {
+    // A pooled Command (62) channel has no channel-level quota of its own: its
+    // usage lives in the shared accounts, exactly like Command Go (63).
+    return (
+      <span
+        className='text-muted-foreground text-xs'
+        aria-label={t('Manage accounts in Pool Management')}
+      >
+        —
+      </span>
+    )
+  }
   const windows = [
     [t('5 hours'), usage.five_hour],
     [t('Weekly'), usage.week],

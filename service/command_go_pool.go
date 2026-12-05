@@ -470,10 +470,11 @@ func SelectCommandGoAccount(channelID int) (*model.CommandGoAccount, error) {
 	return model.SelectCommandGoAccount(channelID)
 }
 
-// PickCommandGoAccountForTest selects an account without updating the
-// round-robin cursor, for channel tests.
-func PickCommandGoAccountForTest(channelID int) (*model.CommandGoAccount, error) {
-	return model.PickCommandGoAccountForTest(channelID)
+// FirstUsableCommandGoAccount returns the first usable pool account without
+// updating the round-robin cursor or account health counters. Quota display and
+// channel tests use it because they only need a credential to read upstream.
+func FirstUsableCommandGoAccount(channelID int) (*model.CommandGoAccount, error) {
+	return model.FirstUsableCommandGoAccount(channelID)
 }
 
 // RecordCommandGoSuccess 记录一次成功：清空连续失败与 LastError，状态不变。

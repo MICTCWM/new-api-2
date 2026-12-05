@@ -1322,9 +1322,10 @@ func channelSupportsCodeProviderModel(channel *Channel, modelName string) bool {
 			return true
 		}
 	case constant.ChannelTypeCommand:
-		if modelName == CommandFlashModel || modelName == CommandProModel || modelName == CommandV41FlashModel {
-			return true
-		}
+		// Command (62) now exposes the full upstream model catalogue, so any
+		// configured model is served (billing falls back to Flash pricing for
+		// models without a dedicated Command pool).
+		return true
 	case constant.ChannelTypeCommandGo:
 		if modelName == CommandV41FlashModel {
 			return true
@@ -1417,6 +1418,17 @@ func getCodeProviderCandidates(group, modelName string, attempted map[int]struct
 				ok, err = OpencodeChannelHasQuotaCapacityForModel(channel, modelName, now)
 			}
 		case constant.ChannelTypeCommand:
+			if ChannelUsesCommandAccountPool(channel) {
+				// A Command (62) channel serving its account pool has no
+				// channel-level quota: the upstream quota belongs to the
+				// individual pool accounts, so only concurrency is enforced.
+				if checkRPM {
+					ok, err = CommandGoChannelHasConcurrencyCapacity(channel, now)
+				} else {
+					ok = true
+				}
+				break
+			}
 			if checkRPM {
 				ok, err = CommandChannelHasCapacityForModel(channel, modelName, now)
 			} else {
@@ -1436,7 +1448,7 @@ func getCodeProviderCandidates(group, modelName string, attempted map[int]struct
 		}
 		if ok {
 			available = append(available, channel)
-		} else if channel.Type != constant.ChannelTypeCommandGo {
+		} else if !ChannelUsesCommandAccountPool(channel) {
 			if quotaErr := ReconcileCodeProviderQuotaChannel(channel.Id, now); quotaErr != nil {
 				return nil, quotaErr
 			}
@@ -1513,6 +1525,18 @@ func getCodeProviderCapacitySnapshot(group, modelName string, now int64) (*Openc
 			resetOpencodeChannelWindows(usage, now)
 			rpmCount = normalizeOpencodeConcurrency(usage.ConcurrencyCount)
 		case constant.ChannelTypeCommand:
+			if ChannelUsesCommandAccountPool(channel) {
+				// Pooled Command (62) skips channel-level quota entirely: only
+				// concurrency contributes to queue capacity.
+				quotaAvailable = true
+				usage, usageErr := getOrCreateCommandChannelUsage(channel.Id, now)
+				if usageErr != nil {
+					return nil, usageErr
+				}
+				resetCommandChannelWindows(usage, now)
+				rpmCount = normalizeCommandConcurrency(usage.ConcurrencyCount)
+				break
+			}
 			if group != "" && modelName != "" {
 				quotaAvailable, err = CommandChannelHasQuotaCapacityForModel(channel, modelName, now)
 			} else {
@@ -1539,7 +1563,7 @@ func getCodeProviderCapacitySnapshot(group, modelName string, now int64) (*Openc
 			rpmCount = normalizeCommandConcurrency(usage.ConcurrencyCount)
 		}
 		if !quotaAvailable {
-			if channel.Type != constant.ChannelTypeCommandGo {
+			if !ChannelUsesCommandAccountPool(channel) {
 				if quotaErr := ReconcileCodeProviderQuotaChannel(channel.Id, now); quotaErr != nil {
 					return nil, quotaErr
 				}

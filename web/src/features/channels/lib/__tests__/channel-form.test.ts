@@ -44,7 +44,7 @@ describe('transformFormDataToUpdatePayload', () => {
     expect(payload.test_model).toBe('client-model')
   })
 
-  it('keeps the Command fixed model when only a mapping source is selected', () => {
+  it('keeps only the mapping source model selected for a Command channel', () => {
     const formData = {
       ...CHANNEL_FORM_DEFAULT_VALUES,
       type: CHANNEL_TYPE_COMMAND,
@@ -54,7 +54,7 @@ describe('transformFormDataToUpdatePayload', () => {
 
     const payload = transformFormDataToUpdatePayload(formData, 1)
 
-    expect(payload.models).toBe('deepseek/deepseek-v4-flash,client-model')
+    expect(payload.models).toBe('client-model')
   })
 
   it('keeps the optional Command Pro model when selected', () => {
@@ -577,21 +577,53 @@ describe('Command model combinations', () => {
     expect(payload.models).toBe(models)
   })
 
-  it('rejects a pro-only Command channel', () => {
+  it('accepts a pro-only Command channel without injecting a default model', () => {
+    const formData = {
+      ...CHANNEL_FORM_DEFAULT_VALUES,
+      type: CHANNEL_TYPE_COMMAND,
+      models: commandModels.v4Pro,
+    }
+
+    const payload = transformFormDataToUpdatePayload(formData, 1)
+
+    expect(payload.models).toBe(commandModels.v4Pro)
+  })
+
+  it('accepts catalogue models that are not part of the former fixed set', () => {
     const result = channelFormSchema.safeParse({
       ...CHANNEL_FORM_DEFAULT_VALUES,
       name: 'command',
       type: CHANNEL_TYPE_COMMAND,
-      models: commandModels.v4Pro,
+      models: 'google/gemini-4-neon,moonshotai/Kimi-K3',
+    })
+
+    expect(result.success).toBe(true)
+  })
+
+  it('accepts an arbitrary model name outside the provider catalogue', () => {
+    const result = channelFormSchema.safeParse({
+      ...CHANNEL_FORM_DEFAULT_VALUES,
+      name: 'command',
+      type: CHANNEL_TYPE_COMMAND,
+      models: 'my-private-model',
+    })
+
+    expect(result.success).toBe(true)
+  })
+
+  it('rejects a Command channel without any configured model', () => {
+    const result = channelFormSchema.safeParse({
+      ...CHANNEL_FORM_DEFAULT_VALUES,
+      name: 'command',
+      type: CHANNEL_TYPE_COMMAND,
+      models: ', ,',
     })
 
     expect(result.success).toBe(false)
     const modelsIssue = result.success
       ? undefined
       : result.error.issues.find((issue) => issue.path[0] === 'models')
-    expect(modelsIssue?.message).toBe(
-      'Command must include deepseek/deepseek-v4-flash or deepseek/deepseek-v4.1-flash'
-    )
+    expect(modelsIssue?.message).toBe('Models are required')
   })
 
   it('accepts v4.1 flash on its own without forcing pro', () => {

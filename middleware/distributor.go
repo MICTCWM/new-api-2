@@ -615,10 +615,11 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	}
 	common.SetContextKey(c, constant.ContextKeyChannelModelMapping, mappingJSON)
 	statusCodeMapping := channel.GetStatusCodeMapping()
-	if channel.Type == constant.ChannelTypeCommandGo {
-		// Command Go maps upstream 402 to 429 so the HTTP layer matches the
-		// in-stream mapping. SourceStatusCode remains 402, so pool-account
-		// attribution still classifies it as no_quota.
+	if model.ChannelUsesCommandAccountPool(channel) {
+		// Pool-served channels (Command Go type 63, and Command type 62 once its
+		// account pool is in use) map upstream 402 to 429 so the HTTP layer
+		// matches the in-stream mapping. SourceStatusCode remains 402, so
+		// pool-account attribution still classifies it as no_quota.
 		statusCodeMapping = service.ForceStatusCodeMapping(statusCodeMapping, http.StatusPaymentRequired, http.StatusTooManyRequests)
 	}
 	common.SetContextKey(c, constant.ContextKeyChannelStatusCodeMapping, statusCodeMapping)

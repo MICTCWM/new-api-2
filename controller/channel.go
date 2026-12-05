@@ -349,6 +349,14 @@ func SetCommandChannelUsageOverride(c *gin.Context) {
 		common.ApiError(c, fmt.Errorf("channel is not command"))
 		return
 	}
+	if model.ChannelUsesCommandAccountPool(channel) {
+		// A pooled Command (62) channel keeps no channel-level usage rows: its
+		// quota lives in the shared pool accounts, so an override would write a
+		// local row that nothing reads and misreport the channel as exhausted on
+		// a later fallback to its own key.
+		common.ApiError(c, fmt.Errorf("command channel usage is managed by the shared account pool"))
+		return
+	}
 	var req codeProviderUsageOverrideRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.ApiError(c, err)
@@ -858,10 +866,12 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 			canonicalURL = commandgo.BaseURL
 			keyName = "command-go"
 		}
-		// Command Go (63) manages keys through its account pool, so a channel
-		// created in single-channel mode may leave the key empty. The field is a
-		// placeholder there; accounts are imported afterwards.
-		if isAdd && channel.Type != constant.ChannelTypeCommandGo && strings.TrimSpace(channel.Key) == "" {
+		// Command Go (63) and Command (62) both manage keys through the shared
+		// account pool, so a channel created in single-channel mode may leave the
+		// key empty; the field is only a placeholder (62 falls back to it when the
+		// pool has no usable account) and accounts are imported afterwards. Every
+		// other channel type still requires a key on creation.
+		if isAdd && !constant.UsesCommandAccountPool(channel.Type) && strings.TrimSpace(channel.Key) == "" {
 			return fmt.Errorf("%s API key cannot be empty", keyName)
 		}
 		if channel.Models == "" {
@@ -879,10 +889,8 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 			nativeModels[opencode.V41Model] = struct{}{}
 			nativeModels[opencode.ProModel] = struct{}{}
 		}
-		if channel.Type == constant.ChannelTypeCommand {
-			nativeModels[command.ProModel] = struct{}{}
-			nativeModels[command.V41Model] = struct{}{}
-		}
+		// Command (62) exposes the full provider/v1 model catalogue, so no model
+		// is rejected here; only Command Go (63) still pins its single model.
 		validModels := make([]string, 0, len(channel.GetModels()))
 		seenModels := make(map[string]struct{})
 		hasNativeModel := false
@@ -894,13 +902,12 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 			if _, isNativeModel := nativeModels[configuredModel]; isNativeModel {
 				hasNativeModel = true
 			} else if _, ok := mappingSources[configuredModel]; !ok {
-				if channel.Type == constant.ChannelTypeCommand {
-					return fmt.Errorf("%s only supports Flash, Pro, V4.1 Flash, or model mapping source models", keyName)
-				}
 				if channel.Type == constant.ChannelTypeCommandGo {
 					return fmt.Errorf("%s only supports %s or model mapping source models", keyName, modelName)
 				}
-				return fmt.Errorf("%s only supports deepseek-v4-flash, glm-5.3-flash, deepseek-v4.1-flash, deepseek-v4-pro, or model mapping source models", keyName)
+				if channel.Type != constant.ChannelTypeCommand {
+					return fmt.Errorf("%s only supports deepseek-v4-flash, glm-5.3-flash, deepseek-v4.1-flash, deepseek-v4-pro, or model mapping source models", keyName)
+				}
 			}
 			if _, ok := seenModels[configuredModel]; ok {
 				continue
@@ -911,27 +918,14 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		if len(validModels) == 0 {
 			return fmt.Errorf("%s must have at least one model", keyName)
 		}
+		// Command Go (63) still exposes exactly one upstream model; Command (62)
+		// is opened up to the whole catalogue and therefore only needs one model.
 		if !hasNativeModel {
-			if channel.Type == constant.ChannelTypeCommand || channel.Type == constant.ChannelTypeCommandGo {
+			if channel.Type == constant.ChannelTypeCommandGo {
 				return fmt.Errorf("%s must include the fixed model %s", keyName, modelName)
 			}
-			return fmt.Errorf("%s must include deepseek-v4-flash, glm-5.3-flash, deepseek-v4.1-flash, or deepseek-v4-pro", keyName)
-		}
-		// Command 需要至少一个固定基础模型（Flash 或 V4.1 Flash），
-		// Pro 为可选附加模型，不再与 V4.1 Flash 强制绑定。
-		if channel.Type == constant.ChannelTypeCommand {
-			hasFlash := false
-			hasV41 := false
-			for _, configuredModel := range validModels {
-				switch configuredModel {
-				case modelName:
-					hasFlash = true
-				case command.V41Model:
-					hasV41 = true
-				}
-			}
-			if !hasFlash && !hasV41 {
-				return fmt.Errorf("%s must include the fixed model %s or %s", keyName, modelName, command.V41Model)
+			if channel.Type != constant.ChannelTypeCommand {
+				return fmt.Errorf("%s must include deepseek-v4-flash, glm-5.3-flash, deepseek-v4.1-flash, or deepseek-v4-pro", keyName)
 			}
 		}
 		channel.Models = strings.Join(validModels, ",")
@@ -952,7 +946,9 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 
 	// 如果是添加操作，检查 channel 和 key 是否为空
 	if isAdd {
-		if channel.Key == "" && channel.Type != constant.ChannelTypeCommandGo {
+		// Command (62) and Command Go (63) resolve their keys from the shared
+		// account pool, so an empty channel key is valid for both.
+		if channel.Key == "" && !constant.UsesCommandAccountPool(channel.Type) {
 			return fmt.Errorf("channel cannot be empty")
 		}
 
@@ -1182,7 +1178,9 @@ func AddChannel(c *gin.Context) {
 
 	channels := make([]model.Channel, 0, len(keys))
 	for _, key := range keys {
-		if key == "" && addChannelRequest.Channel.Type != constant.ChannelTypeCommandGo {
+		// Pool-backed channels may be created with a placeholder key, then get
+		// their keys through the shared account pool.
+		if key == "" && !constant.UsesCommandAccountPool(addChannelRequest.Channel.Type) {
 			continue
 		}
 		localChannel := addChannelRequest.Channel
@@ -1494,14 +1492,15 @@ func UpdateChannel(c *gin.Context) {
 	if (channel.Type == constant.ChannelTypeOpencode || channel.Type == constant.ChannelTypeCommand || channel.Type == constant.ChannelTypeCommandGo) && strings.TrimSpace(channel.Key) == "" {
 		if originChannel.Type == channel.Type && strings.TrimSpace(originChannel.Key) != "" {
 			channel.Key = originChannel.Key
-		} else if channel.Type != constant.ChannelTypeCommandGo {
+		} else if !constant.UsesCommandAccountPool(channel.Type) {
 			c.JSON(http.StatusOK, gin.H{
 				"success": false,
 				"message": "API key cannot be empty",
 			})
 			return
 		}
-		// Command Go may keep an empty placeholder key; accounts come from the pool.
+		// Command (62) and Command Go (63) may keep an empty placeholder key;
+		// accounts come from the shared pool.
 	}
 	originProxy := originChannel.GetSetting().Proxy
 	proxyChanged := false

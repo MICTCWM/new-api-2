@@ -618,8 +618,9 @@ func (channel *Channel) Insert() error {
 }
 
 // InsertWithCommandGoAccounts creates the channel and its abilities and copies
-// the Command Go pool accounts from sourceChannelID in one transaction, so a
-// failed account copy does not leave a partially cloned channel behind.
+// the shared commandcode.ai account pool from sourceChannelID in one
+// transaction, so a failed account copy does not leave a partially cloned
+// channel behind. Command (62) and Command Go (63) both use that pool.
 func (channel *Channel) InsertWithCommandGoAccounts(sourceChannelID int) error {
 	return DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(channel).Error; err != nil {
@@ -628,7 +629,7 @@ func (channel *Channel) InsertWithCommandGoAccounts(sourceChannelID int) error {
 		if err := channel.AddAbilities(tx); err != nil {
 			return err
 		}
-		if channel.Type != constant.ChannelTypeCommandGo {
+		if !constant.UsesCommandAccountPool(channel.Type) {
 			return nil
 		}
 		return copyCommandGoAccountsTx(tx, sourceChannelID, channel.Id)

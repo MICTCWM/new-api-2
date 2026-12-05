@@ -27,9 +27,19 @@ import {
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
+type PoolPageSearch = { type?: number }
+
+function validatePoolPageSearch(
+  search: Record<string, unknown>
+): PoolPageSearch {
+  const type = Number(search.type)
+  return Number.isInteger(type) && type > 0 ? { type } : {}
+}
+
 export const Route = createFileRoute(
   '/_authenticated/channels/pool/$channelId'
 )({
+  validateSearch: validatePoolPageSearch,
   beforeLoad: ({ params }) => {
     const { auth } = useAuthStore.getState()
 
@@ -57,5 +67,6 @@ export const Route = createFileRoute(
 
 function RouteComponent() {
   const { channelId } = Route.useParams()
-  return <CommandGoPoolPage channelId={Number(channelId)} />
+  const { type } = Route.useSearch()
+  return <CommandGoPoolPage channelId={Number(channelId)} channelType={type} />
 }
