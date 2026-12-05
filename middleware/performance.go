@@ -10,62 +10,61 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// SystemPerformanceCheck 检查系统性能中间件
+// SystemPerformanceCheck gates relay requests on system health.
+//
+// Memory and disk exhaustion are still hard failures: queueing cannot create
+// memory, and letting requests pile up while the process is out of heap only
+// turns a clean 503 into an OOM kill. CPU pressure is different — it is
+// transient, so it is handled by the admission gate, which parks requests in a
+// bounded waiting room and lets them through as capacity frees up. The relay
+// path therefore no longer answers 503 with "system_cpu_overloaded".
+//
+// The middleware must run after token authentication so the gate can apply the
+// per-user slot cap; see router.SetRelayRouter.
 func SystemPerformanceCheck() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// 仅检查 Relay 接口 (/v1, /v1beta 等)
-		// 这里简单判断路径前缀，可以根据实际路由调整
-		path := c.Request.URL.Path
-		if strings.HasPrefix(path, "/v1/messages") {
-			if err := checkSystemPerformance(); err != nil {
-				c.JSON(err.StatusCode, gin.H{
-					"error": err.ToClaudeError(),
-				})
-				c.Abort()
-				return
-			}
-		} else {
-			if err := checkSystemPerformance(); err != nil {
-				c.JSON(err.StatusCode, gin.H{
-					"error": err.ToOpenAIError(),
-				})
-				c.Abort()
-				return
-			}
+		config := common.GetPerformanceMonitorConfig()
+		if !config.Enabled {
+			c.Next()
+			return
 		}
+
+		status := common.GetSystemStatus()
+
+		if config.MemoryThreshold > 0 && int(status.MemoryUsage) > config.MemoryThreshold {
+			writeSystemOverload(c, types.NewErrorWithStatusCode(
+				fmt.Errorf("system memory overloaded (current: %.1f%%, threshold: %d%%)", status.MemoryUsage, config.MemoryThreshold),
+				"system_memory_overloaded", http.StatusServiceUnavailable))
+			return
+		}
+
+		if config.DiskThreshold > 0 && int(status.DiskUsage) > config.DiskThreshold {
+			writeSystemOverload(c, types.NewErrorWithStatusCode(
+				fmt.Errorf("system disk overloaded (current: %.1f%%, threshold: %d%%)", status.DiskUsage, config.DiskThreshold),
+				"system_disk_overloaded", http.StatusServiceUnavailable))
+			return
+		}
+
+		release, err := common.AcquireRelaySlot(c.Request.Context(), c.GetInt("id"))
+		if err != nil {
+			// The client went away while waiting; there is nobody to answer.
+			c.Abort()
+			return
+		}
+		defer release()
+
 		c.Next()
 	}
 }
 
-// checkSystemPerformance 检查系统性能是否超过阈值
-func checkSystemPerformance() *types.NewAPIError {
-	config := common.GetPerformanceMonitorConfig()
-	if !config.Enabled {
-		return nil
+// writeSystemOverload renders a system-level failure using the error shape the
+// caller expects (Claude clients get the Anthropic envelope, everyone else the
+// OpenAI one).
+func writeSystemOverload(c *gin.Context, err *types.NewAPIError) {
+	if strings.HasPrefix(c.Request.URL.Path, "/v1/messages") {
+		c.JSON(err.StatusCode, gin.H{"error": err.ToClaudeError()})
+	} else {
+		c.JSON(err.StatusCode, gin.H{"error": err.ToOpenAIError()})
 	}
-
-	status := common.GetSystemStatus()
-
-	// 检查 CPU
-	if config.CPUThreshold > 0 && int(status.CPUUsage) > config.CPUThreshold {
-		return types.NewErrorWithStatusCode(
-			fmt.Errorf("system cpu overloaded (current: %.1f%%, threshold: %d%%)", status.CPUUsage, config.CPUThreshold),
-			"system_cpu_overloaded", http.StatusServiceUnavailable)
-	}
-
-	// 检查内存
-	if config.MemoryThreshold > 0 && int(status.MemoryUsage) > config.MemoryThreshold {
-		return types.NewErrorWithStatusCode(
-			fmt.Errorf("system memory overloaded (current: %.1f%%, threshold: %d%%)", status.MemoryUsage, config.MemoryThreshold),
-			"system_memory_overloaded", http.StatusServiceUnavailable)
-	}
-
-	// 检查磁盘
-	if config.DiskThreshold > 0 && int(status.DiskUsage) > config.DiskThreshold {
-		return types.NewErrorWithStatusCode(
-			fmt.Errorf("system disk overloaded (current: %.1f%%, threshold: %d%%)", status.DiskUsage, config.DiskThreshold),
-			"system_disk_overloaded", http.StatusServiceUnavailable)
-	}
-
-	return nil
+	c.Abort()
 }

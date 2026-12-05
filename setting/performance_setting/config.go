@@ -24,6 +24,18 @@ type PerformanceSetting struct {
 	MonitorMemoryThreshold int `json:"monitor_memory_threshold"`
 	// MonitorDiskThreshold 磁盘使用率阈值（%）
 	MonitorDiskThreshold int `json:"monitor_disk_threshold"`
+	// MonitorCPUResumeThreshold CPU 恢复阈值（%）。达到 MonitorCPUThreshold 后，
+	// 新请求进入排队；回落到该值以下才恢复正常放行，避免阈值附近抖动。
+	MonitorCPUResumeThreshold int `json:"monitor_cpu_resume_threshold"`
+
+	// AdmissionEnabled 是否启用中继请求准入排队（CPU 过载时排队而非 503）
+	AdmissionEnabled bool `json:"admission_enabled"`
+	// AdmissionMaxConcurrent 单实例同时处理的中继请求上限
+	AdmissionMaxConcurrent int `json:"admission_max_concurrent"`
+	// AdmissionWaitingRoom 等待队列容量
+	AdmissionWaitingRoom int `json:"admission_waiting_room"`
+	// AdmissionMaxPerUser 单用户同时处理的中继请求上限，0 表示不限制
+	AdmissionMaxPerUser int `json:"admission_max_per_user"`
 }
 
 // 默认配置
@@ -37,6 +49,12 @@ var performanceSetting = PerformanceSetting{
 	MonitorCPUThreshold:    90,
 	MonitorMemoryThreshold: 90,
 	MonitorDiskThreshold:   95,
+
+	MonitorCPUResumeThreshold: 80,
+	AdmissionEnabled:          true,
+	AdmissionMaxConcurrent:    256,
+	AdmissionWaitingRoom:      8192,
+	AdmissionMaxPerUser:       32,
 }
 
 func init() {
@@ -56,10 +74,15 @@ func syncToCommon() {
 	})
 
 	common.SetPerformanceMonitorConfig(common.PerformanceMonitorConfig{
-		Enabled:         performanceSetting.MonitorEnabled,
-		CPUThreshold:    performanceSetting.MonitorCPUThreshold,
-		MemoryThreshold: performanceSetting.MonitorMemoryThreshold,
-		DiskThreshold:   performanceSetting.MonitorDiskThreshold,
+		Enabled:                performanceSetting.MonitorEnabled,
+		CPUThreshold:           performanceSetting.MonitorCPUThreshold,
+		MemoryThreshold:        performanceSetting.MonitorMemoryThreshold,
+		DiskThreshold:          performanceSetting.MonitorDiskThreshold,
+		CPUResumeThreshold:     performanceSetting.MonitorCPUResumeThreshold,
+		AdmissionEnabled:       performanceSetting.AdmissionEnabled,
+		AdmissionMaxConcurrent: performanceSetting.AdmissionMaxConcurrent,
+		AdmissionWaitingRoom:   performanceSetting.AdmissionWaitingRoom,
+		AdmissionMaxPerUser:    performanceSetting.AdmissionMaxPerUser,
 	})
 }
 

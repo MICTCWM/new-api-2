@@ -1,6 +1,7 @@
 package common
 
 import (
+	"fmt"
 	"sync/atomic"
 	"time"
 
@@ -73,6 +74,18 @@ func updateSystemStatus() {
 	}
 
 	latestSystemStatus.Store(status)
+
+	// Feed the admission gate: CPU pressure turns into queueing rather than
+	// 503s, and every sample also gives the gate a chance to release waiters
+	// once the CPU has recovered.
+	UpdateAdmissionCPU(status.CPUUsage)
+
+	if stats := GetAdmissionStats(); stats.Queued > 0 || stats.CPUHigh {
+		SysLog(fmt.Sprintf(
+			"relay admission: active=%d queued=%d max=%d cpu_high=%t cpu=%.1f%% peak_queue=%d waited=%d",
+			stats.Active, stats.Queued, stats.MaxActive, stats.CPUHigh, stats.LastCPU, stats.PeakQueue, stats.Waited,
+		))
+	}
 }
 
 // GetSystemStatus 获取当前系统状态
