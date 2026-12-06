@@ -45,7 +45,7 @@ type commandcodePlan struct {
 
 var commandcodeKnownPlans = map[string]commandcodePlan{
 	"individual-go":       {Name: "Go", MonthlyCredits: 10},
-	"individual-goat":     {Name: "GOAT", MonthlyCredits: 70},
+	"individual-goat":     {Name: "GOAT", MonthlyCredits: 100},
 	"individual-pro":      {Name: "Pro", MonthlyCredits: 30},
 	"individual-pro-v1":   {Name: "Pro", MonthlyCredits: 80},
 	"individual-provider": {Name: "Provider", MonthlyCredits: 15},

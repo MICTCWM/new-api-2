@@ -20,9 +20,9 @@ const (
 	CommandProModel                        = "deepseek/deepseek-v4-pro"
 	CommandV41FlashModel                   = "deepseek/deepseek-v4.1-flash"
 	CommandModel                           = CommandFlashModel
-	CommandFiveHourLimitMicroUSD     int64 = 14_000_000
-	CommandWeekLimitMicroUSD         int64 = 35_000_000
-	CommandMonthLimitMicroUSD        int64 = 70_000_000
+	CommandFiveHourLimitMicroUSD     int64 = 20_000_000
+	CommandWeekLimitMicroUSD         int64 = 50_000_000
+	CommandMonthLimitMicroUSD        int64 = 100_000_000
 	CommandCombinedPoolLimitMicroUSD int64 = 60_000_000
 	CommandFlashPoolLimitMicroUSD    int64 = 50_000_000
 	CommandProPoolLimitMicroUSD      int64 = 20_000_000

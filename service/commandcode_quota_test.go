@@ -112,7 +112,7 @@ func TestFetchCommandcodeQuotaReport_NormalizesUpstream(t *testing.T) {
 	assert.Equal(t, "individual-goat", report.Plan.PlanID)
 	assert.Equal(t, "GOAT", report.Plan.Name)
 	require.NotNil(t, report.Plan.MonthlyCredits)
-	assert.InDelta(t, 70, *report.Plan.MonthlyCredits, 1e-9)
+	assert.InDelta(t, 100, *report.Plan.MonthlyCredits, 1e-9)
 	assert.Equal(t, "active", report.Plan.Status)
 	assert.NotZero(t, report.Plan.CurrentPeriodEnd)
 
@@ -154,7 +154,7 @@ func TestCommandcodePlanInfo(t *testing.T) {
 	info, ok := commandcodePlanInfo("individual-goat")
 	require.True(t, ok)
 	assert.Equal(t, "GOAT", info.Name)
-	assert.InDelta(t, 70, info.MonthlyCredits, 1e-9)
+	assert.InDelta(t, 100, info.MonthlyCredits, 1e-9)
 
 	// 最长前缀优先：individual-pro-v1 不能命中 individual-pro。
 	info, ok = commandcodePlanInfo("individual-pro-v1")
