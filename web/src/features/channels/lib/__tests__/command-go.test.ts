@@ -20,6 +20,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   commandGoAccountsQueryKey,
+  commandGoMonthlyWindowFromUSD,
+  commandGoQuotaRingValues,
   extractCommandGoKeys,
   formatResetCountdown,
   getCommandGoStatusConfig,
@@ -85,5 +87,63 @@ describe('command-go helpers', () => {
 
   it('builds a stable per-channel query key', () => {
     expect(commandGoAccountsQueryKey(63)).toEqual(['command-go-accounts', 63])
+  })
+
+  it('shows the USD pair and unit when the backend converted the window', () => {
+    expect(
+      commandGoQuotaRingValues(
+        { used: 14, cap: 14, percent: 100, reset_at: 0, used_usd: 20, cap_usd: 20 },
+        'USD'
+      )
+    ).toEqual({ used: 20, cap: 20, unit: 'USD' })
+  })
+
+  it('clamps an oversized USD used value and falls back to credits without USD', () => {
+    expect(
+      commandGoQuotaRingValues({
+        used: 1,
+        cap: 70,
+        percent: 1.4,
+        reset_at: 0,
+        used_usd: 120,
+        cap_usd: 100,
+      })
+    ).toEqual({ used: 100, cap: 100, unit: undefined })
+
+    expect(
+      commandGoQuotaRingValues({
+        used: 5,
+        cap: 70,
+        percent: 7.1,
+        reset_at: 0,
+      })
+    ).toEqual({ used: 5, cap: 70 })
+  })
+
+  it('derives the monthly window from backend USD values, not credit minus dollars', () => {
+    // 真实 GOAT 样例：69.4346 credits 剩余、DeepSeek V4.1 Flash 100 美元额度。
+    expect(
+      commandGoMonthlyWindowFromUSD(
+        { cap_usd: 100, used_usd: 0.81, remaining_usd: 99.19 },
+        1_800_000_000_000,
+        false
+      )
+    ).toEqual({
+      used: 0.81,
+      cap: 100,
+      exceeded: false,
+      reset_at: 1_800_000_000_000,
+    })
+  })
+
+  it('returns null instead of inventing a cap when the backend has no USD conversion', () => {
+    expect(commandGoMonthlyWindowFromUSD(null, 0, false)).toBeNull()
+    expect(
+      commandGoMonthlyWindowFromUSD(
+        { cap_usd: 0, used_usd: 0, remaining_usd: 0 },
+        0,
+        false
+      )
+    ).toBeNull()
   })
 })

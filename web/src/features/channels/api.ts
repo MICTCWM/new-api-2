@@ -422,6 +422,25 @@ export type CommandcodeUsageSummary = {
   period_basis: string
 }
 
+export type CommandcodeUSDWindow = {
+  used_usd: number
+  cap_usd: number
+}
+
+export type CommandcodeMonthlyUSDWindow = {
+  used_usd: number
+  cap_usd: number
+  remaining_usd: number
+}
+
+export type CommandcodeUSDConversion = {
+  model: string
+  usd_per_credit: number
+  monthly?: CommandcodeMonthlyUSDWindow | null
+  five_hour?: CommandcodeUSDWindow | null
+  weekly?: CommandcodeUSDWindow | null
+}
+
 export type CommandcodeQuotaReport = {
   account?: {
     id: string
@@ -431,6 +450,8 @@ export type CommandcodeQuotaReport = {
   credits?: CommandcodeCredits | null
   plan?: CommandcodePlan | null
   usage?: CommandcodeUsageSummary | null
+  /** credit → USD 换算结果；无法换算（非 GOAT / 模型未收录）时缺省。 */
+  usd?: CommandcodeUSDConversion | null
   failures?: string[]
 }
 

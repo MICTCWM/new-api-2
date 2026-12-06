@@ -58,15 +58,20 @@ type commandGoWindowDTO struct {
 	Cap     float64 `json:"cap"`
 	Percent float64 `json:"percent"`
 	ResetAt int64   `json:"reset_at"`
+	UsedUSD float64 `json:"used_usd"`
+	CapUSD  float64 `json:"cap_usd"`
 }
 
 type commandGoMonthlyWindowDTO struct {
-	Used      float64 `json:"used"`
-	Cap       float64 `json:"cap"`
-	Percent   float64 `json:"percent"`
-	Remaining float64 `json:"remaining"`
-	Total     float64 `json:"total"`
-	ResetAt   int64   `json:"reset_at"`
+	Used         float64 `json:"used"`
+	Cap          float64 `json:"cap"`
+	Percent      float64 `json:"percent"`
+	Remaining    float64 `json:"remaining"`
+	Total        float64 `json:"total"`
+	ResetAt      int64   `json:"reset_at"`
+	UsedUSD      float64 `json:"used_usd"`
+	CapUSD       float64 `json:"cap_usd"`
+	RemainingUSD float64 `json:"remaining_usd"`
 }
 
 type commandGoAccountRefDTO struct {
@@ -117,20 +122,27 @@ func commandGoAccountToDTO(account model.CommandGoAccount) commandGoAccountDTO {
 				Cap:     windows.FiveHour.Cap,
 				Percent: windows.FiveHour.Percent,
 				ResetAt: windows.FiveHour.ResetAt,
+				UsedUSD: windows.FiveHour.UsedUSD,
+				CapUSD:  windows.FiveHour.CapUSD,
 			},
 			Weekly: commandGoWindowDTO{
 				Used:    windows.Weekly.Used,
 				Cap:     windows.Weekly.Cap,
 				Percent: windows.Weekly.Percent,
 				ResetAt: windows.Weekly.ResetAt,
+				UsedUSD: windows.Weekly.UsedUSD,
+				CapUSD:  windows.Weekly.CapUSD,
 			},
 			Monthly: commandGoMonthlyWindowDTO{
-				Used:      windows.Monthly.Used,
-				Cap:       windows.Monthly.Cap,
-				Percent:   windows.Monthly.Percent,
-				Remaining: windows.Monthly.Remaining,
-				Total:     windows.Monthly.Total,
-				ResetAt:   windows.Monthly.ResetAt,
+				Used:         windows.Monthly.Used,
+				Cap:          windows.Monthly.Cap,
+				Percent:      windows.Monthly.Percent,
+				Remaining:    windows.Monthly.Remaining,
+				Total:        windows.Monthly.Total,
+				ResetAt:      windows.Monthly.ResetAt,
+				UsedUSD:      windows.Monthly.UsedUSD,
+				CapUSD:       windows.Monthly.CapUSD,
+				RemainingUSD: windows.Monthly.RemainingUSD,
 			},
 		},
 	}

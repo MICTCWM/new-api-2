@@ -58,6 +58,7 @@ afterEach(() => {
 function installApiFixtures(
   options: {
     withAccount?: boolean
+    monthlyCapZero?: boolean
     channelId?: number
     channelType?: number
     channelName?: string
@@ -81,7 +82,18 @@ function installApiFixtures(
           windows: {
             five_hour: { used: 0, cap: 100, percent: 0, reset_at: 0 },
             weekly: { used: 0, cap: 100, percent: 0, reset_at: 0 },
-            monthly: { used: 0, cap: 100, percent: 0, reset_at: 0 },
+            monthly: options.monthlyCapZero
+              ? {
+                  used: 0,
+                  cap: 0,
+                  percent: 0,
+                  reset_at: 0,
+                  used_usd: 0,
+                  cap_usd: 0,
+                  remaining: 0,
+                  total: 0,
+                }
+              : { used: 0, cap: 100, percent: 0, reset_at: 0 },
           },
         },
       ]
@@ -167,6 +179,21 @@ describe('CommandGoPoolPage channel header', () => {
       await screen.findByText('Command Go', {
         selector: '[data-slot="badge"]',
       })
+    ).toBeVisible()
+  })
+})
+
+describe('CommandGoPoolPage account quota rings', () => {
+  test('shows a dash instead of 0 / 0 for a monthly window without a convertible cap', async () => {
+    installApiFixtures({ withAccount: true, monthlyCapZero: true })
+    renderPoolPage()
+
+    expect(
+      await screen.findByRole('img', { name: 'Monthly Window: -' })
+    ).toBeVisible()
+    expect(screen.queryByText('0 / 0')).toBeNull()
+    expect(
+      screen.getByRole('img', { name: '5-Hour Window: 0 / 100 (0%)' })
     ).toBeVisible()
   })
 })

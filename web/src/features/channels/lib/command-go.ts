@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { CommandGoAccountStatus } from '../types'
+import type {
+  CommandcodeMonthlyUSDWindow,
+  CommandcodeWindow,
+} from '../api'
+import type { CommandGoAccountStatus, CommandGoQuotaWindow } from '../types'
 import { formatRelativeTime } from './channel-utils'
 
 /** Mirrors the backend `commandGoImportLimit`. */
@@ -129,4 +133,45 @@ export function formatResetCountdown(
   return hours > 0
     ? `${days}${units.day} ${hours}${units.hour}`
     : `${days}${units.day}`
+}
+
+/**
+ * Values for one quota ring. When the backend provides a USD conversion
+ * (`cap_usd > 0`), the ring shows USD instead of the raw credit values so the
+ * credit and dollar units never mix; otherwise it falls back to credits.
+ */
+export function commandGoQuotaRingValues(
+  window: CommandGoQuotaWindow,
+  unit?: string
+): { used: number; cap: number; unit?: string } {
+  const capUSD = Number(window.cap_usd)
+  const usedUSD = Number(window.used_usd)
+  if (Number.isFinite(capUSD) && Number.isFinite(usedUSD) && capUSD > 0) {
+    return { used: Math.max(0, Math.min(capUSD, usedUSD)), cap: capUSD, unit }
+  }
+  return { used: window.used, cap: window.cap }
+}
+
+/**
+ * Monthly quota window for the Command quota dialog. It reads the USD values
+ * the backend already converted; there is deliberately no fallback that
+ * subtracts credits from dollars. Returns null when the backend could not
+ * convert (cap_usd <= 0) so the caller hides the progress bar.
+ */
+export function commandGoMonthlyWindowFromUSD(
+  monthlyUSD: CommandcodeMonthlyUSDWindow | null | undefined,
+  resetAt: number,
+  exhausted: boolean
+): CommandcodeWindow | null {
+  const cap = Number(monthlyUSD?.cap_usd)
+  const used = Number(monthlyUSD?.used_usd)
+  if (!monthlyUSD || !Number.isFinite(cap) || cap <= 0 || !Number.isFinite(used)) {
+    return null
+  }
+  return {
+    used: Math.max(0, Math.min(cap, used)),
+    cap,
+    exceeded: exhausted,
+    reset_at: resetAt,
+  }
 }

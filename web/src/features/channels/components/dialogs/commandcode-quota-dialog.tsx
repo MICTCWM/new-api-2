@@ -57,7 +57,12 @@ import dayjs from '@/lib/dayjs'
 import { formatDateTimeStr } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-import type { CommandcodeQuotaResponse, CommandcodeWindow } from '../../api'
+import type {
+  CommandcodeQuotaResponse,
+  CommandcodeUSDConversion,
+  CommandcodeWindow,
+} from '../../api'
+import { commandGoMonthlyWindowFromUSD } from '../../lib/command-go'
 
 type CommandcodeQuotaDialogProps = {
   open: boolean
@@ -84,6 +89,37 @@ function formatCredits(value?: number | null): string {
     return '-'
   }
   return n.toLocaleString(undefined, { maximumFractionDigits: 4 })
+}
+
+/** 归一化一组美元展示值；cap<=0 时视为无法换算。 */
+function usdPair(
+  used?: number | null,
+  cap?: number | null
+): { used: number; cap: number } | null {
+  const capValue = Number(cap)
+  const usedValue = Number(used)
+  if (!Number.isFinite(capValue) || capValue <= 0 || !Number.isFinite(usedValue)) {
+    return null
+  }
+  return { used: Math.max(0, Math.min(capValue, usedValue)), cap: capValue }
+}
+
+/** 套餐月度上限文案：有美元换算时优先美元；GOAT 的套餐额度本身是美元。 */
+function formatMonthlyLimit(
+  planMonthlyCredits: number | null | undefined,
+  usd: CommandcodeUSDConversion | null | undefined,
+  planIsGoat: boolean,
+  t: (key: string) => string
+): string {
+  const capUSD = Number(usd?.monthly?.cap_usd)
+  if (Number.isFinite(capUSD) && capUSD > 0) {
+    return `${formatCredits(capUSD)} ${t('USD')}`
+  }
+  if (planMonthlyCredits != null) {
+    const unit = planIsGoat ? t('USD') : t('credits')
+    return `${formatCredits(planMonthlyCredits)} ${unit}`
+  }
+  return t('Unknown plan')
 }
 
 function formatEpochMs(ms?: number | null): string {
@@ -148,6 +184,7 @@ function windowVariant(
 function QuotaWindowCard(props: {
   title: string
   quotaWindow: CommandcodeWindow | null
+  usd?: { used: number; cap: number } | null
   fallbackResetMs?: number
   resetLabel?: string
 }) {
@@ -159,6 +196,15 @@ function QuotaWindowCard(props: {
   const percent = hasData ? clampPercent((used / cap) * 100) : 0
   const variant = windowVariant(percent, Boolean(quotaWindow?.exceeded))
   const resetAt = quotaWindow?.reset_at || props.fallbackResetMs || 0
+  // 美元等值优先展示，避免 credit 与美元混排；缺省时回退到原始 credit 值。
+  const usd = props.usd
+  const hasUSD = !!usd && Number(usd.cap) > 0 && hasData
+  let usageText = '-'
+  if (hasUSD) {
+    usageText = `${formatCredits(usd.used)} / ${formatCredits(usd.cap)} ${t('USD')}`
+  } else if (hasData) {
+    usageText = `${formatCredits(used)} / ${formatCredits(cap)}`
+  }
 
   return (
     <Card size='sm' className='gap-0 py-0'>
@@ -169,7 +215,7 @@ function QuotaWindowCard(props: {
               {props.title}
             </CardTitle>
             <CardDescription className='mt-1 text-xs'>
-              {hasData ? `${formatCredits(used)} / ${formatCredits(cap)}` : '-'}
+              {usageText}
             </CardDescription>
           </div>
           <div className='shrink-0 text-right'>
@@ -343,23 +389,37 @@ export function CommandcodeQuotaDialog({
       : ''
 
   const hasLimitState = Boolean(credits?.limited || credits?.exceeded)
-  const monthlyWindow = useMemo<CommandcodeWindow | null>(() => {
-    if (!plan || plan.monthly_credits == null || !credits) {
-      return null
-    }
-    const cap = Number(plan.monthly_credits)
-    const remaining = Number(credits.monthly_credits)
-    if (!Number.isFinite(cap) || cap <= 0 || !Number.isFinite(remaining)) {
-      return null
-    }
-    const used = Math.max(0, cap - remaining)
-    return {
-      used,
-      cap,
-      exceeded: remaining <= 0,
-      reset_at: plan.current_period_end || 0,
-    }
-  }, [plan, credits])
+  let statusBadge: ReactNode = null
+  if (credits) {
+    statusBadge = hasLimitState ? (
+      <StatusBadge label={t('Limited')} variant='danger' copyable={false} />
+    ) : (
+      <StatusBadge label={t('Available')} variant='success' copyable={false} />
+    )
+  }
+  // 月度窗口直接读后端换算好的美元口径；后端给不出（非 GOAT / 模型未收录）
+  // 时返回 null，进度条不显示，绝不自行用 credit 与美元相减。
+  const monthlyWindow = useMemo<CommandcodeWindow | null>(
+    () =>
+      commandGoMonthlyWindowFromUSD(
+        report?.usd?.monthly,
+        plan?.current_period_end || 0,
+        Number(credits?.monthly_credits ?? 0) <= 0
+      ),
+    [report?.usd, plan?.current_period_end, credits?.monthly_credits]
+  )
+  const fiveHourUSD = usdPair(
+    report?.usd?.five_hour?.used_usd,
+    report?.usd?.five_hour?.cap_usd
+  )
+  const weeklyUSD = usdPair(
+    report?.usd?.weekly?.used_usd,
+    report?.usd?.weekly?.cap_usd
+  )
+  const monthlyUSD = usdPair(
+    report?.usd?.monthly?.used_usd,
+    report?.usd?.monthly?.cap_usd
+  )
 
   const rawJsonText = useMemo(() => {
     if (!response) {
@@ -447,21 +507,7 @@ export function CommandcodeQuotaDialog({
                 variant={plan?.name ? 'blue' : 'neutral'}
                 copyable={false}
               />
-              {credits ? (
-                hasLimitState ? (
-                  <StatusBadge
-                    label={t('Limited')}
-                    variant='danger'
-                    copyable={false}
-                  />
-                ) : (
-                  <StatusBadge
-                    label={t('Available')}
-                    variant='success'
-                    copyable={false}
-                  />
-                )
-              ) : null}
+              {statusBadge}
               {credits?.below_threshold ? (
                 <StatusBadge
                   label={t('Below threshold')}
@@ -508,16 +554,19 @@ export function CommandcodeQuotaDialog({
               <QuotaWindowCard
                 title={t('5-Hour Window')}
                 quotaWindow={credits.five_hour ?? null}
+                usd={fiveHourUSD}
               />
               <QuotaWindowCard
                 title={t('Weekly Window')}
                 quotaWindow={credits.weekly ?? null}
+                usd={weeklyUSD}
               />
             </div>
             {monthlyWindow ? (
               <QuotaWindowCard
                 title={t('Monthly Window')}
                 quotaWindow={monthlyWindow}
+                usd={monthlyUSD}
               />
             ) : null}
           </div>
@@ -584,11 +633,12 @@ export function CommandcodeQuotaDialog({
               />
               <InfoField
                 label={t('Monthly limit')}
-                value={
-                  plan.monthly_credits != null
-                    ? `${formatCredits(plan.monthly_credits)} ${t('credits')}`
-                    : t('Unknown plan')
-                }
+                value={formatMonthlyLimit(
+                  plan.monthly_credits,
+                  report?.usd,
+                  plan.name === 'GOAT',
+                  t
+                )}
                 copyable={false}
               />
               <InfoField

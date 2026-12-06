@@ -97,7 +97,7 @@ func TestCommandGoAccountToDTOContract(t *testing.T) {
 		PlanId:              "individual-go",
 		QuotaAvailable:      false,
 		Credits:             `{"monthly":10,"purchased":2,"free":1,"total_remaining":13}`,
-		WindowUsage:         `{"five_hour":{"used":1,"cap":10,"percent":10,"reset_at":300},"weekly":{"used":2,"cap":20,"percent":10,"reset_at":400},"monthly":{"used":5,"cap":50,"percent":10,"remaining":45,"total":50,"reset_at":500}}`,
+		WindowUsage:         `{"five_hour":{"used":1,"cap":10,"percent":10,"reset_at":300,"used_usd":1.4,"cap_usd":14},"weekly":{"used":2,"cap":20,"percent":10,"reset_at":400},"monthly":{"used":0.8,"cap":100,"percent":0.8,"remaining":99.2,"total":100,"reset_at":500,"used_usd":0.8,"cap_usd":100,"remaining_usd":99.2}}`,
 	}
 
 	dto := commandGoAccountToDTO(account)
@@ -114,9 +114,15 @@ func TestCommandGoAccountToDTOContract(t *testing.T) {
 	assert.Equal(t, 1.0, dto.Windows.FiveHour.Used)
 	assert.Equal(t, 10.0, dto.Windows.FiveHour.Cap)
 	assert.Equal(t, 20.0, dto.Windows.Weekly.Cap)
-	assert.Equal(t, 45.0, dto.Windows.Monthly.Remaining)
-	assert.Equal(t, 50.0, dto.Windows.Monthly.Total)
+	assert.Equal(t, 99.2, dto.Windows.Monthly.Remaining)
+	assert.Equal(t, 100.0, dto.Windows.Monthly.Total)
 	assert.Equal(t, int64(500), dto.Windows.Monthly.ResetAt)
+	// 美元等值原样透出，前端据此显示 USD 进度条。
+	assert.Equal(t, 14.0, dto.Windows.FiveHour.CapUSD)
+	assert.Equal(t, 1.4, dto.Windows.FiveHour.UsedUSD)
+	assert.Equal(t, 100.0, dto.Windows.Monthly.CapUSD)
+	assert.Equal(t, 0.8, dto.Windows.Monthly.UsedUSD)
+	assert.Equal(t, 99.2, dto.Windows.Monthly.RemainingUSD)
 }
 
 func TestCommandGoAccountToDTOToleratesInvalidSnapshots(t *testing.T) {

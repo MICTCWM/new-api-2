@@ -24,6 +24,8 @@ export interface QuotaRingProps {
   cap: number
   percent: number
   resetText?: string
+  /** 数值单位标注（如 USD）；缺省时按无量纲显示。 */
+  unit?: string
   className?: string
 }
 
@@ -50,15 +52,32 @@ function clampPercent(percent: number): number {
 /**
  * Circular quota gauge used by account pools. Shows the used/cap values, the
  * percentage, and an optional reset countdown below a color-coded ring.
+ *
+ * A cap of 0 (or an unknown cap) means the window has no convertible quota, not
+ * that it is exhausted, so the gauge degrades to a dash: no percentage, no
+ * `used / cap` pair, and no progress arc. Only the label remains.
  */
 export function QuotaRing(props: QuotaRingProps) {
-  const percent = clampPercent(props.percent)
-  let color = 'text-green-500'
-  if (percent >= QUOTA_RING_CRITICAL_PERCENT) {
-    color = 'text-red-500'
-  } else if (percent >= QUOTA_RING_WARNING_PERCENT) {
-    color = 'text-yellow-500'
+  const hasCap = Number.isFinite(props.cap) && props.cap > 0
+  const percent = hasCap ? clampPercent(props.percent) : 0
+  let color = 'text-muted-foreground'
+  if (hasCap) {
+    color = 'text-green-500'
+    if (percent >= QUOTA_RING_CRITICAL_PERCENT) {
+      color = 'text-red-500'
+    } else if (percent >= QUOTA_RING_WARNING_PERCENT) {
+      color = 'text-yellow-500'
+    }
   }
+  const valueText = hasCap
+    ? `${formatQuotaValue(props.used)} / ${formatQuotaValue(props.cap)}${
+        props.unit ? ` ${props.unit}` : ''
+      }`
+    : '-'
+  const percentText = hasCap ? `${Math.round(percent)}%` : '-'
+  const ariaLabel = hasCap
+    ? `${props.label}: ${valueText} (${percentText})`
+    : `${props.label}: ${valueText}`
 
   return (
     <div
@@ -70,7 +89,7 @@ export function QuotaRing(props: QuotaRingProps) {
       <div
         className={cn('relative size-14', color)}
         role='img'
-        aria-label={`${props.label}: ${formatQuotaValue(props.used)} / ${formatQuotaValue(props.cap)} (${Math.round(percent)}%)`}
+        aria-label={ariaLabel}
       >
         <svg className='size-14 -rotate-90' viewBox='0 0 40 40'>
           <circle
@@ -81,25 +100,27 @@ export function QuotaRing(props: QuotaRingProps) {
             className='text-muted stroke-current'
             strokeWidth='4'
           />
-          <circle
-            cx='20'
-            cy='20'
-            r={RADIUS}
-            fill='none'
-            className='stroke-current transition-all'
-            strokeWidth='4'
-            strokeLinecap='round'
-            strokeDasharray={CIRCUMFERENCE}
-            strokeDashoffset={CIRCUMFERENCE * (1 - percent / 100)}
-          />
+          {hasCap && (
+            <circle
+              cx='20'
+              cy='20'
+              r={RADIUS}
+              fill='none'
+              className='stroke-current transition-all'
+              strokeWidth='4'
+              strokeLinecap='round'
+              strokeDasharray={CIRCUMFERENCE}
+              strokeDashoffset={CIRCUMFERENCE * (1 - percent / 100)}
+            />
+          )}
         </svg>
         <span className='absolute inset-0 flex items-center justify-center text-[11px] font-semibold tabular-nums'>
-          {Math.round(percent)}%
+          {percentText}
         </span>
       </div>
       <span className='text-xs font-medium'>{props.label}</span>
       <span className='text-muted-foreground text-[11px] tabular-nums'>
-        {formatQuotaValue(props.used)} / {formatQuotaValue(props.cap)}
+        {valueText}
       </span>
       {props.resetText && (
         <span className='text-muted-foreground/80 text-[10px] tabular-nums'>

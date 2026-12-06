@@ -256,7 +256,7 @@ func RefreshCommandGoAccount(ctx context.Context, channelID int, accountID uint)
 		return *refreshed, fetchErr
 	}
 
-	credits, windows, available, planID := buildCommandGoSnapshots(report)
+	credits, windows, available, planID := buildCommandGoSnapshots(report, CommandChannelUSDModelCandidates(channel))
 	// A report without credits is not a verified "still available" result.
 	// Preserve the previous quota snapshot/availability and surface the gap in
 	// last_refresh_error instead of marking the account back to available.
@@ -307,7 +307,15 @@ func RefreshCommandGoAccount(ctx context.Context, channelID int, accountID uint)
 	return *refreshed, nil
 }
 
-func buildCommandGoSnapshots(report *CommandcodeQuotaReport) (
+// buildCommandGoSnapshots 把一次额度查询结果转成落库快照。
+//
+// 单位口径：上游 monthlyCredits 与 windowLimits 的 used/cap 都是 credit，
+// 而 GOAT 各模型的月度真实额度按美元给出（见 commandGoatModelAllowanceUSD）。
+// 因此 GOAT 账号的月度窗口在能换算时统一为美元口径，绝不把 credit 与美元
+// 相减；GOAT 但模型未收录时 Cap/Used/Percent 留 0（前端额度环降级为只显示
+// 标签、数值位显示 `-`），Remaining 保留上游 credit 原值便于排查。非 GOAT
+// 套餐两者同为 credit，沿用原有的 credit 上限/已用算法。
+func buildCommandGoSnapshots(report *CommandcodeQuotaReport, models []string) (
 	credits model.CommandGoCreditsSnapshot,
 	windows model.CommandGoWindowUsageSnapshot,
 	available bool,
@@ -319,6 +327,14 @@ func buildCommandGoSnapshots(report *CommandcodeQuotaReport) (
 	}
 	if report.Plan != nil {
 		planID = strings.TrimSpace(report.Plan.PlanID)
+	}
+	AttachCommandcodeUSDConversion(report, models)
+
+	// 5 小时/周的美元等值由 report.USD 提供，缺失时为 nil（前端回退 credit）。
+	var fiveHourUSD, weeklyUSD *CommandcodeUSDWindow
+	if report.USD != nil {
+		fiveHourUSD = report.USD.FiveHour
+		weeklyUSD = report.USD.Weekly
 	}
 
 	monthlyRemaining := 0.0
@@ -335,10 +351,10 @@ func buildCommandGoSnapshots(report *CommandcodeQuotaReport) (
 		}
 		monthlyRemaining = credits.Monthly
 		if c.FiveHour != nil {
-			windows.FiveHour = makeCommandGoWindowSnapshot(c.FiveHour)
+			windows.FiveHour = makeCommandGoWindowSnapshot(c.FiveHour, fiveHourUSD)
 		}
 		if c.Weekly != nil {
-			windows.Weekly = makeCommandGoWindowSnapshot(c.Weekly)
+			windows.Weekly = makeCommandGoWindowSnapshot(c.Weekly, weeklyUSD)
 		}
 		if c.FiveHour != nil && c.FiveHour.Exceeded {
 			available = false
@@ -352,25 +368,28 @@ func buildCommandGoSnapshots(report *CommandcodeQuotaReport) (
 	}
 	credits.TotalRemaining = credits.Monthly + credits.Purchased + credits.Free
 
-	// 月度窗口：总额取自套餐额度表（同 commandcode_quota.go 的前缀匹配），
-	// 已用 = clamp(总额 - 剩余, 0, 总额)；未知套餐时总额/已用留空。
-	monthlyTotal := 0.0
-	if info, ok := commandcodePlanInfo(planID); ok {
-		monthlyTotal = info.MonthlyCredits
-	} else if report.Plan != nil && report.Plan.MonthlyCredits != nil {
-		monthlyTotal = *report.Plan.MonthlyCredits
-	}
-	monthly := model.CommandGoMonthlyWindowSnapshot{Cap: monthlyTotal, Remaining: monthlyRemaining}
-	if monthlyTotal > 0 {
-		used := monthlyTotal - monthlyRemaining
-		if used < 0 {
-			used = 0
+	// 月度窗口：GOAT 用美元口径（模型允许额度 / 剩余 credits × 每 credit 美元
+	// 价值）；其它已知套餐保持原来的 credit 口径（两者单位一致，可安全相减）；
+	// GOAT 但模型未收录、或未知套餐时全部留 0（前端额度环降级为只显示标签、
+	// 数值位显示 `-`），Remaining 保留上游 credit 原值便于排查。
+	monthly := model.CommandGoMonthlyWindowSnapshot{Remaining: monthlyRemaining}
+	if report.USD != nil && report.USD.Monthly != nil {
+		usd := report.USD.Monthly
+		monthly = model.CommandGoMonthlyWindowSnapshot{
+			Used:         usd.UsedUSD,
+			Cap:          usd.CapUSD,
+			Remaining:    usd.RemainingUSD,
+			UsedUSD:      usd.UsedUSD,
+			CapUSD:       usd.CapUSD,
+			RemainingUSD: usd.RemainingUSD,
 		}
-		if used > monthlyTotal {
-			used = monthlyTotal
+		if usd.CapUSD > 0 {
+			monthly.Percent = usd.UsedUSD * 100 / usd.CapUSD
 		}
-		monthly.Used = used
-		monthly.Percent = used * 100 / monthlyTotal
+	} else if info, ok := commandcodePlanInfo(planID); ok && info.Name != "GOAT" && info.MonthlyCredits > 0 {
+		monthly.Cap = info.MonthlyCredits
+		monthly.Used = commandGoClamp(monthly.Cap-monthlyRemaining, monthly.Cap)
+		monthly.Percent = monthly.Used * 100 / monthly.Cap
 	}
 	if report.Plan != nil {
 		monthly.ResetAt = report.Plan.CurrentPeriodEnd
@@ -379,7 +398,7 @@ func buildCommandGoSnapshots(report *CommandcodeQuotaReport) (
 	return credits, windows, available, planID
 }
 
-func makeCommandGoWindowSnapshot(window *CommandcodeWindow) model.CommandGoWindowSnapshot {
+func makeCommandGoWindowSnapshot(window *CommandcodeWindow, usd *CommandcodeUSDWindow) model.CommandGoWindowSnapshot {
 	snapshot := model.CommandGoWindowSnapshot{
 		Used:    window.Used,
 		Cap:     window.Cap,
@@ -387,6 +406,10 @@ func makeCommandGoWindowSnapshot(window *CommandcodeWindow) model.CommandGoWindo
 	}
 	if window.Cap > 0 {
 		snapshot.Percent = window.Used * 100 / window.Cap
+	}
+	if usd != nil {
+		snapshot.UsedUSD = usd.UsedUSD
+		snapshot.CapUSD = usd.CapUSD
 	}
 	return snapshot
 }

@@ -100,6 +100,9 @@ func GetCommandcodeChannelQuota(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
 		return
 	}
+	// credit → USD 换算按渠道当前模型列表与映射目标进行（仅 GOAT 且模型命中
+	// 额度表时生效），让对话框三条窗口能统一按美元展示。
+	service.AttachCommandcodeUSDConversion(report, service.CommandChannelUSDModelCandidates(ch))
 	// 每次额度查询即一次校准：小时/周/月窗口以上游为准（尽力而为，
 	// 校准失败不影响本次查询结果）。池化渠道的用量记在池账号上，渠道级窗口
 	// 对它没有意义，因此只对非池化渠道做渠道级校准。

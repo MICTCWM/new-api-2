@@ -6,6 +6,8 @@ package service
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -447,4 +449,138 @@ func TestFirstUsableCommandGoAccountDoesNotUpdateCursor(t *testing.T) {
 	reloaded, err := model.GetCommandGoAccount(1, account.Id)
 	require.NoError(t, err)
 	assert.Equal(t, int64(42), reloaded.LastUsedAt)
+}
+
+// commandGoRealUpstreamServer 复刻一次真实 GOAT 账号的上游响应（数据取自
+// 2026-12 实际抓取），用于验证 credit → USD 换算。
+func commandGoRealUpstreamServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/alpha/whoami", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"user":{"id":"u_1","name":"Goat","userName":"goat"},"org":{"id":"org_1"}}`))
+	})
+	mux.HandleFunc("/alpha/billing/credits", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"credits":{"belowThreshold":false,"creditThreshold":0,` +
+			`"monthlyCredits":69.4346148496,"purchasedCredits":0,"freeCredits":0},` +
+			`"windowLimits":{"limited":true,"exceeded":null,` +
+			`"fiveHour":{"used":0.5653851504,"cap":14,"exceeded":false,"resetAt":1800000000000},` +
+			`"weekly":{"used":0.5653851504,"cap":35,"exceeded":false,"resetAt":1800000000000}}}`))
+	})
+	mux.HandleFunc("/alpha/billing/subscriptions", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":{"planId":"individual-goat","status":"active",` +
+			`"currentPeriodStart":1790000000000,"currentPeriodEnd":1800000000000}}`))
+	})
+	mux.HandleFunc("/alpha/usage/summary", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"totalCredits":0.6258850962,"periodBasis":"billing-period"}`))
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	return server
+}
+
+func TestBuildCommandGoSnapshotsConvertsGoatCreditsToUSD(t *testing.T) {
+	server := commandGoRealUpstreamServer(t)
+	report, err := FetchCommandcodeQuotaReport(context.Background(), server.Client(), server.URL, "user_real")
+	require.NoError(t, err)
+
+	_, windows, available, planID := buildCommandGoSnapshots(report, []string{"deepseek/deepseek-v4.1-flash"})
+
+	require.NotNil(t, report.USD, "GOAT + DeepSeek V4.1 Flash 应能换算出美元口径")
+	assert.Equal(t, "deepseek/deepseek-v4.1-flash", report.USD.Model)
+	assert.InDelta(t, 100.0/70.0, report.USD.USDPerCredit, 1e-9)
+
+	assert.Equal(t, "individual-goat", planID)
+	assert.True(t, available)
+
+	// 月度窗口全程美元：cap=100，剩余=69.4346 × 100/70 ≈ 99.19，已用 ≈ 0.81。
+	assert.InDelta(t, 100, windows.Monthly.Cap, 0.05)
+	assert.InDelta(t, 99.19, windows.Monthly.Remaining, 0.05)
+	assert.InDelta(t, 0.81, windows.Monthly.Used, 0.05)
+	assert.InDelta(t, 0.81, windows.Monthly.Percent, 0.05)
+	assert.InDelta(t, 100, windows.Monthly.CapUSD, 0.05)
+	assert.InDelta(t, 0.81, windows.Monthly.UsedUSD, 0.05)
+	assert.InDelta(t, 99.19, windows.Monthly.RemainingUSD, 0.05)
+
+	// 5 小时/周窗口保留上游 credit 原值，同时给出美元等值（14×100/70=20）。
+	assert.InDelta(t, 14, windows.FiveHour.Cap, 1e-9)
+	assert.InDelta(t, 20, windows.FiveHour.CapUSD, 0.05)
+	assert.InDelta(t, 0.8077, windows.FiveHour.UsedUSD, 0.05)
+	assert.InDelta(t, 35, windows.Weekly.Cap, 1e-9)
+	assert.InDelta(t, 50, windows.Weekly.CapUSD, 0.05)
+}
+
+func TestBuildCommandGoSnapshotsLeavesMonthlyUSDCapUnknownForUnmappedModel(t *testing.T) {
+	server := commandGoRealUpstreamServer(t)
+	report, err := FetchCommandcodeQuotaReport(context.Background(), server.Client(), server.URL, "user_real")
+	require.NoError(t, err)
+
+	_, windows, _, _ := buildCommandGoSnapshots(report, []string{"acme/not-in-allowance-table"})
+
+	// 模型额度未知：不编造上限，进度条字段全 0，也不会出现负值。
+	assert.Zero(t, windows.Monthly.Cap)
+	assert.Zero(t, windows.Monthly.Used)
+	assert.Zero(t, windows.Monthly.Percent)
+	assert.Zero(t, windows.Monthly.CapUSD)
+	assert.Zero(t, windows.Monthly.UsedUSD)
+	assert.GreaterOrEqual(t, windows.Monthly.Used, 0.0)
+	// Remaining 保留上游 credit 原值便于排查。
+	assert.InDelta(t, 69.4346148496, windows.Monthly.Remaining, 1e-9)
+}
+
+func TestBuildCommandGoSnapshotsSkipsUSDConversionForNonGoatPlan(t *testing.T) {
+	// 非 GOAT 套餐保持原 credit 口径：套餐额度与 monthlyCredits 同单位，可安全相减。
+	report := commandGoTestReport("alice", 5, false, false) // individual-go，cap=10 credits
+	_, windows, _, _ := buildCommandGoSnapshots(report, []string{"deepseek/deepseek-v4.1-flash"})
+
+	assert.Nil(t, report.USD)
+	assert.InDelta(t, 10, windows.Monthly.Cap, 1e-9)
+	assert.InDelta(t, 5, windows.Monthly.Used, 1e-9)
+	assert.Zero(t, windows.Monthly.UsedUSD)
+	assert.Zero(t, windows.Monthly.CapUSD)
+}
+
+func TestCommandGoCreditUSDValueOnlyAppliesToGoat(t *testing.T) {
+	usd, model, ok := commandGoCreditUSDValue("individual-goat", []string{"DeepSeek/DeepSeek_V4.1_Flash"})
+	require.True(t, ok)
+	assert.Equal(t, "DeepSeek/DeepSeek_V4.1_Flash", model)
+	assert.InDelta(t, 100.0/70.0, usd, 1e-9)
+
+	// 非 GOAT 套餐不做换算。
+	_, _, ok = commandGoCreditUSDValue("individual-pro", []string{"deepseek/deepseek-v4.1-flash"})
+	assert.False(t, ok)
+
+	// 模型未收录时不做换算，也不编造额度。
+	_, _, ok = commandGoCreditUSDValue("individual-goat", []string{"acme/unknown"})
+	assert.False(t, ok)
+}
+
+func TestCommandChannelUSDModelCandidatesIncludesMappingTargets(t *testing.T) {
+	mapping := `{"my-goat-alias":"DeepSeek/DeepSeek-V4.1-Flash"}`
+	channel := &model.Channel{Models: "my-goat-alias", ModelMapping: &mapping}
+
+	candidates := CommandChannelUSDModelCandidates(channel)
+	require.Equal(t, []string{"my-goat-alias", "DeepSeek/DeepSeek-V4.1-Flash"}, candidates)
+
+	usd, _, ok := commandGoCreditUSDValue("individual-goat", candidates)
+	require.True(t, ok, "映射目标应能命中额度表")
+	assert.InDelta(t, 100.0/70.0, usd, 1e-9)
+
+	assert.Nil(t, CommandChannelUSDModelCandidates(nil))
+}
+
+func TestCommandChannelUSDModelCandidatesSortsMappingTargets(t *testing.T) {
+	// 映射有多个目标且额度不同（100 / 20）：候选顺序必须只由源模型名决定，
+	// 否则同一渠道的月度窗口会在两档额度之间跳动。
+	mapping := `{"zeta-alias":"deepseek/deepseek-v4-pro","alpha-alias":"DeepSeek/DeepSeek-V4.1-Flash"}`
+	channel := &model.Channel{Models: "", ModelMapping: &mapping}
+
+	expected := []string{"DeepSeek/DeepSeek-V4.1-Flash", "deepseek/deepseek-v4-pro"}
+	for range 20 {
+		require.Equal(t, expected, CommandChannelUSDModelCandidates(channel))
+	}
+
+	usd, modelName, ok := commandGoCreditUSDValue("individual-goat", CommandChannelUSDModelCandidates(channel))
+	require.True(t, ok)
+	assert.Equal(t, "DeepSeek/DeepSeek-V4.1-Flash", modelName)
+	assert.InDelta(t, 100.0/70.0, usd, 1e-9)
 }

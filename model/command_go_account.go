@@ -63,21 +63,33 @@ type CommandGoCreditsSnapshot struct {
 }
 
 // CommandGoWindowSnapshot 对应 5 小时/周窗口的 JSON 结构。
+// Used/Cap 是上游 credit 原值；UsedUSD/CapUSD 是按渠道模型换算的美元等值
+// （展示用，无法换算时为 0）。
 type CommandGoWindowSnapshot struct {
 	Used    float64 `json:"used"`
 	Cap     float64 `json:"cap"`
 	Percent float64 `json:"percent"`
 	ResetAt int64   `json:"reset_at"`
+	UsedUSD float64 `json:"used_usd"`
+	CapUSD  float64 `json:"cap_usd"`
 }
 
 // CommandGoMonthlyWindowSnapshot 对应月度窗口的 JSON 结构。
+// 能换算美元时（GOAT + 模型命中额度表）整条窗口（Used/Cap/Remaining）都是
+// 美元；否则（非 GOAT 套餐、或 GOAT 但模型未收录）是 credit 口径，此时
+// CapUSD/UsedUSD/RemainingUSD 全为 0，前端据此降级：账号卡额度环只留标签、
+// 数值位显示 `-`（不渲染 0 / 0 与 0%），额度对话框隐藏月度卡片。
+// Total 为历史字段，当前未使用。
 type CommandGoMonthlyWindowSnapshot struct {
-	Used      float64 `json:"used"`
-	Cap       float64 `json:"cap"`
-	Percent   float64 `json:"percent"`
-	Remaining float64 `json:"remaining"`
-	Total     float64 `json:"total"`
-	ResetAt   int64   `json:"reset_at"`
+	Used         float64 `json:"used"`
+	Cap          float64 `json:"cap"`
+	Percent      float64 `json:"percent"`
+	Remaining    float64 `json:"remaining"`
+	Total        float64 `json:"total"`
+	ResetAt      int64   `json:"reset_at"`
+	UsedUSD      float64 `json:"used_usd"`
+	CapUSD       float64 `json:"cap_usd"`
+	RemainingUSD float64 `json:"remaining_usd"`
 }
 
 // CommandGoWindowUsageSnapshot 对应 WindowUsage 字段的 JSON 结构。

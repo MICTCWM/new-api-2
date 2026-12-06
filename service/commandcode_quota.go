@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 )
 
 // Command Code（commandcode.ai）账号额度查询。
@@ -38,6 +39,14 @@ const (
 
 // commandcodePlan 描述一个已知套餐的月度信用额（来自社区对官方 CLI 的逆向，
 // 官方未文档化；未知套餐月度额度按 null 处理，界面自动降级为只显示余额）。
+//
+// 注意 MonthlyCredits 的语义与单位随套餐不同：
+//   - GOAT 的真实月度额度按模型美元额度给出（见 commandGoatModelAllowanceUSD），
+//     这里的 100 只是"典型美元额度"展示值，绝不能与上游 credits.monthlyCredits
+//     （单位是 credit）相减；GOAT 的 credit → 美元换算必须走
+//     commandGoCreditUSDValue。
+//   - 其它套餐的数值是 credit 口径的典型月度额度，与上游 monthlyCredits 同单位，
+//     仅用于非 GOAT 账号的月度窗口展示（原有行为，不做美元换算）。
 type commandcodePlan struct {
 	Name           string
 	MonthlyCredits float64
@@ -77,6 +86,246 @@ func commandcodePlanInfo(planID string) (commandcodePlan, bool) {
 		}
 	}
 	return commandcodePlan{}, false
+}
+
+// commandGoatMonthlyCredits 是 GOAT 每月的固定 credit 面额。主要依据是上游
+// windowLimits 的 5 小时/周上限恰好是它的 20%/50%（14 = 70×20%、
+// 35 = 70×50%）；同时 monthlyCredits + fiveHour.used == 70，而 usage/summary
+// 的 totalCredits 是账期累计值（样例 0.6259，与 69.4346 相加为 70.06），不能
+// 用来反推 70。因此月度 credit 额度按 70 计。
+const commandGoatMonthlyCredits = 70.0
+
+// commandGoatModelAllowanceUSD 是官方 GOAT 页面（docs/plans/goat）列出的
+// 每模型月度美元额度。key 为上游 API 模型名的归一化形式（小写、`_`→`-`）。
+// GOAT 的月度 credit 面额固定为 70，因此某模型 1 credit 的美元价值 =
+// 该模型额度 / 70（例如 DeepSeek V4.1 Flash：100/70 ≈ $1.4286，于是
+// 14 credits = $20、35 credits = $50、70 credits = $100，与官方文档的
+// "$20 / $50 / $100" 三档完全一致）。
+//
+// 额度来自官方页面的"Monthly credits"列，可随官方谈判变动；未收录的模型
+// 按"无法换算"处理（不猜额度），界面降级为不显示月度进度：额度环只留标签、
+// 数值位显示 `-`，额度对话框隐藏月度卡片，credit 余额仍在余额区单独展示。
+var commandGoatModelAllowanceUSD = map[string]float64{
+	// $100
+	"deepseek/deepseek-v4.1-flash":    100,
+	"z-ai/glm-5.3-flash":              100,
+	"inclusionai/ling-3.1-flash":      100,
+	"inclusionai/ling-3.1-flash-1019": 100,
+	// $70
+	"zai-org/glm-5.2":  70,
+	"zai-org/glm-5.3":  70,
+	"tencent/hy3-paid": 70,
+	"qwen/qwen3.8-27b": 70,
+	// $60
+	"deepseek/deepseek-v4-flash":        60,
+	"deepseek/deepseek-v4.1-flash-fast": 60,
+	"moonshotai/kimi-k2.7-code":         60,
+	// $50 / $47
+	"meituan/longcat-2.0":  50,
+	"minimaxai/minimax-m3": 47,
+	// $40
+	"google/gemini-3.8-flash": 40,
+	"google/gemini-3.7-flash": 40,
+	// $33
+	"qwen/qwen3.7-max":  33,
+	"qwen/qwen3.7-plus": 33,
+	"qwen/qwen3.6-plus": 33,
+	// $20
+	"deepseek/deepseek-v4-pro":               20,
+	"deepseek/deepseek-v4-flash-fast":        20,
+	"deepseek/deepseek-v4-flash-vision-exp":  20,
+	"deepseek/deepseek-v4.1-flash-ultrafast": 20,
+	"gpt-5.6-sol":                            20,
+	"gpt-5.6-luna":                           20,
+	"gpt-6-luna":                             20,
+	"claude-haiku-5-5":                       20,
+	"moonshotai/kimi-k3.1-pro":               20,
+	"moonshotai/kimi-k3":                     20,
+	"moonshotai/kimi-k2.7-code-highspeed":    20,
+	"mistral/mistral-large-4":                20,
+	"amazon/ergo-1.0":                        20,
+	"thinkingmachines/inkling":               20,
+	"thinkingmachines/inkling-small":         20,
+	"thinkingmachines/inkling-2-small":       20,
+	"qwen/qwen3.8-max":                       20,
+	"qwen/qwen3.8-omni-flash":                20,
+	"qwen/qwen3.8-max-prime":                 20,
+	"qwen/qwen3.8-max-0902":                  20,
+	"qwen/qwen3.8-flash":                     20,
+	"tencent/hy4":                            20,
+	"tencent/hy4-preview":                    20,
+	"minimax/minimax-m4":                     20,
+	"minimax/minimax-m3.1-flash":             20,
+	"ornith/ornith-1.5-122b":                 20,
+	"z-ai/glm-5.3-flashx":                    20,
+	"zai-org/glm-5.2-fast":                   20,
+	"xiaomi/mimo-v2.6-pro":                   20,
+	"xiaomi/mimo-v2.6-flash":                 20,
+	"meta/muse-ember":                        20,
+	"meta/muse-spark-1.2":                    20,
+	"meta/muse-spark-1.2-contributor":        20,
+	"meta/muse-spark-1.3":                    20,
+	"meta/muse-spark-1.3-contributor":        20,
+	"meta/muse-spark-open":                   20,
+	"xai/grok-4.5":                           20,
+	"xai/grok-4.6":                           20,
+	"xai/grok-4.7":                           20,
+	"stepfun/step-5":                         20,
+	"stepfun/step-3.7-flash":                 20,
+	"stepfun/step-3.5-flash":                 20,
+	"nvidia/nemotron-3-ultra-550b-a55b":      20,
+	"nvidia/nemotron-3.5-super-vl":           20,
+	// $15
+	"qwen/qwen4-max":                  15,
+	"tencent/hy4-flash":               15,
+	"thinkingmachines/inkling-2-mini": 15,
+	"zai-org/glm-5.4":                 15,
+	"subquadratic/subq-savant-1.4":    15,
+	// $10
+	"claude-sonnet-5-5":               10,
+	"xiaomi/mimo-v2.6-pro-ultraspeed": 10,
+}
+
+// commandGoNormalizeModelName 归一化模型名用于额度表查找（与渠道配置的
+// 大小写、下划线风格无关）。
+func commandGoNormalizeModelName(name string) string {
+	return strings.ToLower(strings.ReplaceAll(strings.TrimSpace(name), "_", "-"))
+}
+
+// commandGoCreditUSDValue 返回 GOAT 套餐下 1 credit 的美元价值，以及命中的
+// 模型名。仅 individual-goat 生效；其它套餐、空模型列表或无命中模型时
+// ok=false，调用方应保持 credit 原值而不是编造额度。
+//
+// 多个模型同时命中额度表时取列表中的第一个命中项（见
+// CommandChannelUSDModelCandidates 的顺序约定），因此多模型渠道展示的是
+// 「首个命中模型的月度额度」，不是该渠道所有模型额度之和。
+func commandGoCreditUSDValue(planID string, models []string) (usdPerCredit float64, model string, ok bool) {
+	info, known := commandcodePlanInfo(planID)
+	if !known || info.Name != "GOAT" {
+		return 0, "", false
+	}
+	for _, name := range models {
+		allowance, hit := commandGoatModelAllowanceUSD[commandGoNormalizeModelName(name)]
+		if !hit || allowance <= 0 {
+			continue
+		}
+		return allowance / commandGoatMonthlyCredits, name, true
+	}
+	return 0, "", false
+}
+
+// CommandChannelUSDModelCandidates 返回用于额度换算的候选模型名：渠道模型
+// 列表在前，模型映射的解析目标在后（映射目标才是实际上游计费模型）。
+// 顺序保证额度表命中以渠道显式配置的模型优先；映射目标按源模型名排序后
+// 追加，避免 Go map 遍历顺序让同一渠道的月度额度在不同请求间跳动。
+//
+// 换算侧只取第一个命中额度表的候选（见 commandGoCreditUSDValue），所以多模型
+// 渠道展示的是「首个命中模型的月度额度」，不是该渠道所有模型额度之和。
+func CommandChannelUSDModelCandidates(channel *model.Channel) []string {
+	if channel == nil {
+		return nil
+	}
+	models := channel.GetModels()
+	candidates := make([]string, 0, len(models))
+	for _, name := range models {
+		if trimmed := strings.TrimSpace(name); trimmed != "" {
+			candidates = append(candidates, trimmed)
+		}
+	}
+	mapping := make(map[string]string)
+	if raw := strings.TrimSpace(channel.GetModelMapping()); raw != "" {
+		if common.UnmarshalJsonStr(raw, &mapping) == nil {
+			sources := make([]string, 0, len(mapping))
+			for sourceModel := range mapping {
+				sources = append(sources, sourceModel)
+			}
+			sort.Strings(sources)
+			for _, sourceModel := range sources {
+				target := strings.TrimSpace(model.ResolveCommandModel(channel, sourceModel))
+				if target != "" {
+					candidates = append(candidates, target)
+				}
+			}
+		}
+	}
+	return candidates
+}
+
+// CommandcodeUSDWindow 是滚动窗口的美元等值（展示用）。
+type CommandcodeUSDWindow struct {
+	UsedUSD float64 `json:"used_usd"`
+	CapUSD  float64 `json:"cap_usd"`
+}
+
+// CommandcodeMonthlyUSDWindow 是月度窗口的美元等值（展示用）。
+type CommandcodeMonthlyUSDWindow struct {
+	UsedUSD      float64 `json:"used_usd"`
+	CapUSD       float64 `json:"cap_usd"`
+	RemainingUSD float64 `json:"remaining_usd"`
+}
+
+// CommandcodeUSDConversion 是把 credit 口径换算成美元口径的结果。每次额度
+// 查询/刷新时由 AttachCommandcodeUSDConversion 填入，仅在 GOAT 且渠道模型
+// 命中额度表时存在。
+type CommandcodeUSDConversion struct {
+	Model        string                       `json:"model"`
+	USDPerCredit float64                      `json:"usd_per_credit"`
+	Monthly      *CommandcodeMonthlyUSDWindow `json:"monthly,omitempty"`
+	FiveHour     *CommandcodeUSDWindow        `json:"five_hour,omitempty"`
+	Weekly       *CommandcodeUSDWindow        `json:"weekly,omitempty"`
+}
+
+// commandGoClamp 把数值夹到 [0, cap]（cap<=0 时只保证非负）。
+func commandGoClamp(value, cap float64) float64 {
+	if value < 0 || value != value {
+		return 0
+	}
+	if cap > 0 && value > cap {
+		return cap
+	}
+	return value
+}
+
+// AttachCommandcodeUSDConversion 按渠道当前模型列表把 credit 口径的额度换算
+// 成美元口径，写入 report.USD。无法换算（非 GOAT、模型未收录、缺
+// monthlyCredits）时保持 report.USD 为 nil，调用方不得用 USD 与 credit 相减。
+func AttachCommandcodeUSDConversion(report *CommandcodeQuotaReport, models []string) {
+	if report == nil || report.Credits == nil || report.Plan == nil {
+		return
+	}
+	usdPerCredit, model, ok := commandGoCreditUSDValue(report.Plan.PlanID, models)
+	if !ok {
+		return
+	}
+	credits := report.Credits
+	conversion := &CommandcodeUSDConversion{Model: model, USDPerCredit: usdPerCredit}
+
+	toUSDWindow := func(window *CommandcodeWindow) *CommandcodeUSDWindow {
+		if window == nil || window.Cap <= 0 {
+			return nil
+		}
+		capUSD := window.Cap * usdPerCredit
+		return &CommandcodeUSDWindow{
+			UsedUSD: commandGoClamp(window.Used*usdPerCredit, capUSD),
+			CapUSD:  capUSD,
+		}
+	}
+	conversion.FiveHour = toUSDWindow(credits.FiveHour)
+	conversion.Weekly = toUSDWindow(credits.Weekly)
+
+	if credits.MonthlyCredits != nil {
+		capUSD := commandGoatMonthlyCredits * usdPerCredit
+		remainingUSD := commandGoClamp(*credits.MonthlyCredits, commandGoatMonthlyCredits) * usdPerCredit
+		conversion.Monthly = &CommandcodeMonthlyUSDWindow{
+			CapUSD:       capUSD,
+			RemainingUSD: remainingUSD,
+			UsedUSD:      commandGoClamp(capUSD-remainingUSD, capUSD),
+		}
+	}
+	if conversion.Monthly == nil && conversion.FiveHour == nil && conversion.Weekly == nil {
+		return
+	}
+	report.USD = conversion
 }
 
 // CommandcodeWindow 是一条滚动额度窗口（服务端原始 used/cap）。
@@ -128,11 +377,13 @@ type CommandcodeUsageSummary struct {
 
 // CommandcodeQuotaReport 是一次额度查询的聚合结果。
 type CommandcodeQuotaReport struct {
-	Account  *CommandcodeAccount      `json:"account,omitempty"`
-	Credits  *CommandcodeCredits      `json:"credits,omitempty"`
-	Plan     *CommandcodePlan         `json:"plan,omitempty"`
-	Usage    *CommandcodeUsageSummary `json:"usage,omitempty"`
-	Failures []string                 `json:"failures,omitempty"`
+	Account *CommandcodeAccount      `json:"account,omitempty"`
+	Credits *CommandcodeCredits      `json:"credits,omitempty"`
+	Plan    *CommandcodePlan         `json:"plan,omitempty"`
+	Usage   *CommandcodeUsageSummary `json:"usage,omitempty"`
+	// USD 是按渠道模型换算出的美元等值；无法换算时为 nil（不编造额度）。
+	USD      *CommandcodeUSDConversion `json:"usd,omitempty"`
+	Failures []string                  `json:"failures,omitempty"`
 }
 
 // CommandcodeAccount 是 whoami 的归一化结果。

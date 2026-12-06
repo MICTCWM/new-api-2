@@ -241,16 +241,20 @@ export interface CommandUsageResponse {
 
 export type CommandGoAccountStatus = 'active' | 'error' | 'no_quota'
 
-export interface CommandGoQuotaWindow {
+export type CommandGoQuotaWindow = {
   used: number
   cap: number
   percent: number
   reset_at: number
+  /** 美元等值（展示用，无法换算时为 0）。 */
+  used_usd?: number
+  cap_usd?: number
 }
 
-export interface CommandGoMonthlyQuotaWindow extends CommandGoQuotaWindow {
+export type CommandGoMonthlyQuotaWindow = CommandGoQuotaWindow & {
   remaining: number
   total: number
+  remaining_usd?: number
 }
 
 export interface CommandGoAccountCredits {

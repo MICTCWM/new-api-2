@@ -29,6 +29,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import { cn } from '@/lib/utils'
 
 import {
+  commandGoQuotaRingValues,
   formatLastActivity,
   formatResetCountdown,
   getCommandGoStatusConfig,
@@ -146,22 +147,19 @@ export function CommandGoAccountCard(props: CommandGoAccountCardProps) {
       <div className='mt-3 flex flex-wrap justify-around gap-3'>
         <QuotaRing
           label={t('5-Hour Window')}
-          used={account.windows.five_hour.used}
-          cap={account.windows.five_hour.cap}
+          {...commandGoQuotaRingValues(account.windows.five_hour, t('USD'))}
           percent={account.windows.five_hour.percent}
           resetText={windowResetText(account.windows.five_hour.reset_at)}
         />
         <QuotaRing
           label={t('Weekly Window')}
-          used={account.windows.weekly.used}
-          cap={account.windows.weekly.cap}
+          {...commandGoQuotaRingValues(account.windows.weekly, t('USD'))}
           percent={account.windows.weekly.percent}
           resetText={windowResetText(account.windows.weekly.reset_at)}
         />
         <QuotaRing
           label={t('Monthly Window')}
-          used={account.windows.monthly.used}
-          cap={account.windows.monthly.cap}
+          {...commandGoQuotaRingValues(account.windows.monthly, t('USD'))}
           percent={account.windows.monthly.percent}
           resetText={windowResetText(account.windows.monthly.reset_at)}
         />
