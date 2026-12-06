@@ -4,13 +4,17 @@
 package controller
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/command"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -122,4 +126,87 @@ func TestResolveCommandPoolAttemptWithNilChannel(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, attempt.account)
 	assert.False(t, attempt.poolEmpty)
+}
+
+func newSharedPoolControllerContext(t *testing.T) *gin.Context {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c.Request.Header.Set("Content-Type", "application/json")
+	return c
+}
+
+func sharedPoolAuthorization(t *testing.T, c *gin.Context, channel *model.Channel) string {
+	t.Helper()
+	header := http.Header{}
+	info := &relaycommon.RelayInfo{IsChannelTest: true, ChannelMeta: &relaycommon.ChannelMeta{
+		ChannelType: constant.ChannelTypeCommand,
+		ApiKey:      channel.Key,
+	}}
+	require.NoError(t, (&command.Adaptor{}).SetupRequestHeader(c, &header, info))
+	return header.Get("Authorization")
+}
+
+// The relay retry loop reuses one gin context across attempts. A later attempt
+// that runs on a Command (62) channel with no usable pool account must not
+// inherit the account key selected for the previous attempt: the adaptor
+// prefers the context key, so the stale key would be sent upstream in place of
+// the channel's own credential.
+func TestRelayAttemptClearsStaleCommandPoolAccountKey(t *testing.T) {
+	setupCommandGoControllerTestDB(t)
+
+	pooled := createSharedPoolControllerChannel(t, 7410, constant.ChannelTypeCommand, command.Model)
+	createSharedPoolControllerAccount(t, 7410, "user_stale01", model.CommandGoAccountStatusActive)
+
+	fallback := createSharedPoolControllerChannel(t, 7411, constant.ChannelTypeCommand, command.Model)
+	fallback.Key = "fallback-channel-key"
+	require.NoError(t, model.DB.Save(fallback).Error)
+
+	c := newSharedPoolControllerContext(t)
+
+	pooledAttempt, err := resolveCommandPoolAttempt(pooled)
+	require.NoError(t, err)
+	require.NotNil(t, pooledAttempt.account)
+	require.NotNil(t, applyCommandPoolAttempt(c, pooledAttempt))
+	require.Equal(t, "Bearer user_stale01", sharedPoolAuthorization(t, c, pooled))
+
+	fallbackAttempt, err := resolveCommandPoolAttempt(fallback)
+	require.NoError(t, err)
+	assert.Nil(t, fallbackAttempt.account)
+	assert.False(t, fallbackAttempt.pooled, "a 62 channel without imported accounts stays single-key")
+
+	assert.Nil(t, applyCommandPoolAttempt(c, fallbackAttempt))
+	assert.Empty(t, common.GetContextKeyString(c, constant.ContextKeyCommandGoAccountKey),
+		"an attempt without a pool account must clear the key inherited from the previous attempt")
+	assert.Equal(t, "Bearer fallback-channel-key", sharedPoolAuthorization(t, c, fallback))
+}
+
+// A pooled Command (62) channel that fell back to its own key must clear the
+// key too, even though nothing rewrites it: same reused context, same hazard.
+func TestRelayAttemptClearsStaleCommandPoolAccountKeyOnPoolFallback(t *testing.T) {
+	setupCommandGoControllerTestDB(t)
+
+	pooled := createSharedPoolControllerChannel(t, 7420, constant.ChannelTypeCommand, command.Model)
+	createSharedPoolControllerAccount(t, 7420, "user_stale02", model.CommandGoAccountStatusActive)
+
+	exhausted := createSharedPoolControllerChannel(t, 7421, constant.ChannelTypeCommand, command.Model)
+	exhausted.Key = "exhausted-channel-key"
+	require.NoError(t, model.DB.Save(exhausted).Error)
+	createSharedPoolControllerAccount(t, 7421, "user_stale03", model.CommandGoAccountStatusNoQuota)
+
+	c := newSharedPoolControllerContext(t)
+
+	pooledAttempt, err := resolveCommandPoolAttempt(pooled)
+	require.NoError(t, err)
+	require.NotNil(t, applyCommandPoolAttempt(c, pooledAttempt))
+
+	fallbackAttempt, err := resolveCommandPoolAttempt(exhausted)
+	require.NoError(t, err)
+	assert.Nil(t, fallbackAttempt.account)
+	assert.True(t, fallbackAttempt.pooled)
+
+	assert.Nil(t, applyCommandPoolAttempt(c, fallbackAttempt))
+	assert.Empty(t, common.GetContextKeyString(c, constant.ContextKeyCommandGoAccountKey))
+	assert.Equal(t, "Bearer exhausted-channel-key", sharedPoolAuthorization(t, c, exhausted))
 }

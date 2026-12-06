@@ -465,15 +465,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			newAPIError = commandGoPoolEmptyErr
 			continue
 		}
-		if poolAttempt.account != nil {
-			common.SetContextKey(c, constant.ContextKeyCommandGoAccountKey, poolAttempt.account.key)
-			commandGoAccount = poolAttempt.account
-		} else if poolAttempt.pooled {
-			// A pooled Command (62) channel fell back to its own key: clear any
-			// account key inherited from a previous attempt so the channel key is
-			// used and no pool-account state is written for this attempt.
-			common.SetContextKey(c, constant.ContextKeyCommandGoAccountKey, "")
-		}
+		commandGoAccount = applyCommandPoolAttempt(c, poolAttempt)
 		addUsedChannel(c, channel.Id)
 		service.SetConnectionChannel(relayInfo.RequestId, channel.Id)
 		if billingErr := service.PrepareTieredBillingForSelectedGroup(c, relayInfo); billingErr != nil {
@@ -686,6 +678,24 @@ var upgrader = websocket.Upgrader{
 	CheckOrigin: func(r *http.Request) bool {
 		return true // 允许跨域
 	},
+}
+
+// applyCommandPoolAttempt publishes the pool account selected for one relay
+// attempt to the request context and returns it for outcome attribution.
+//
+// The retry loop reuses a single gin context, so the account key is always
+// overwritten: when the attempt has no pool account the key is cleared
+// unconditionally. Leaving it untouched would let a later attempt inherit the
+// previous attempt's pool credential and send it upstream in place of its own
+// key. Non-Command channels never read this key, so clearing it is a no-op for
+// them.
+func applyCommandPoolAttempt(c *gin.Context, attempt commandPoolAttempt) *commandGoAttemptAccount {
+	if attempt.account != nil {
+		common.SetContextKey(c, constant.ContextKeyCommandGoAccountKey, attempt.account.key)
+		return attempt.account
+	}
+	common.SetContextKey(c, constant.ContextKeyCommandGoAccountKey, "")
+	return nil
 }
 
 func addUsedChannel(c *gin.Context, channelId int) {
