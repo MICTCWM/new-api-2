@@ -181,6 +181,7 @@ func TestResolveOpencodeSession_RecordsAffinityInfo(t *testing.T) {
 	assert.Equal(t, channelID, infoMap["channel_id"], "channel_id must match")
 	assert.Equal(t, false, infoMap["cache_hit"], "first call must not be a cache hit")
 	assert.Equal(t, true, infoMap["affinitized"], "affinitized must be true when a channel is present")
+	assert.Equal(t, "create", infoMap["kind"], "first call must be marked as session creation")
 
 	second := assertOpencodeSessionNonEmpty(t, ResolveOpencodeSession(c, info))
 	require.Equal(t, first, second, "same conversation on same channel must reuse the session")
@@ -190,6 +191,7 @@ func TestResolveOpencodeSession_RecordsAffinityInfo(t *testing.T) {
 	require.True(t, ok, "affinity info must be a map: %T", anyInfo)
 	assert.Equal(t, second, infoMap["session_id"], "session_id must match the returned session")
 	assert.Equal(t, true, infoMap["cache_hit"], "second call must be a cache hit")
+	assert.Equal(t, "affinity", infoMap["kind"], "reused sessions must be marked as affinity, not creation")
 }
 
 func TestAppendOpencodeSessionAdminInfo(t *testing.T) {
@@ -211,6 +213,7 @@ func TestAppendOpencodeSessionAdminInfo(t *testing.T) {
 	assert.Equal(t, channelID, affinityMap["channel_id"], "channel_id must match")
 	assert.Equal(t, false, affinityMap["cache_hit"], "first call must not be a cache hit")
 	assert.Equal(t, true, affinityMap["affinitized"], "affinitized must be true when a channel is present")
+	assert.Equal(t, "create", affinityMap["kind"], "admin info must expose the create marker")
 }
 
 func TestResolveOpencodeSession_NoAffinityInfoWithoutChannel(t *testing.T) {

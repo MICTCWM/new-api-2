@@ -1154,11 +1154,33 @@ func markOpencodeSessionAffinity(c *gin.Context, channelID int, session string, 
 		"channel_id":  channelID,
 		"cache_hit":   cacheHit,
 		"affinitized": true,
+		// kind 是给日志展示层用的显式标识：create（新建会话）与
+		// affinity（命中已有会话）必须能区分，不能只靠 affinitized。
+		"kind": opencodeSessionAffinityKind(event, cacheHit),
 	}
 	if event != "" {
 		info["event"] = event
 	}
 	c.Set(ginKeyOpencodeSessionAffinity, info)
+}
+
+// opencodeSessionAffinityKind 将内部事件映射为稳定的日志标识。
+// create = 本次请求新建了会话，affinity = 复用了已绑定会话。
+func opencodeSessionAffinityKind(event string, cacheHit bool) string {
+	switch event {
+	case opencodeSessionEventCreate:
+		return "create"
+	case opencodeSessionEventHit:
+		return "affinity"
+	case opencodeSessionEventMove:
+		return "move"
+	case opencodeSessionEventInvalidate:
+		return "invalidate"
+	}
+	if cacheHit {
+		return "affinity"
+	}
+	return "create"
 }
 
 // AppendOpencodeSessionAdminInfo 将本请求的 OpenCode 会话亲和信息追加到 adminInfo。

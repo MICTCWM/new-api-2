@@ -98,6 +98,9 @@ export interface OpencodeSessionAffinityInfo {
   channel_id?: number
   cache_hit?: boolean
   affinitized?: boolean
+  /** 显式标识：create（新建会话）/ affinity（命中会话）/ move / invalidate */
+  kind?: 'create' | 'affinity' | 'move' | 'invalidate' | string
+  event?: string
 }
 
 export interface ChannelRetryFailure {

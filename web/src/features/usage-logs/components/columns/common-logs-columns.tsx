@@ -1,5 +1,12 @@
 import type { ColumnDef } from '@tanstack/react-table'
-import { Sparkles, KeyRound, MessagesSquare } from 'lucide-react'
+import {
+  Sparkles,
+  KeyRound,
+  MessagesSquare,
+  MessageSquarePlus,
+  MessageSquareX,
+  ArrowLeftRight,
+} from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -323,6 +330,13 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
           const other = parseLogOther(log.other)
           const affinity = other?.admin_info?.channel_affinity
           const sessionAffinity = other?.admin_info?.opencode_session_affinity
+          // 会话标识必须能区分“新建会话”和“会话亲和命中”，不能共用同一图标。
+          // kind 由后端显式写入；老日志回退到 event，再回退到 cache_hit。
+          const sessionKind =
+            sessionAffinity?.kind ??
+            sessionAffinity?.event ??
+            (sessionAffinity?.cache_hit === true ? 'affinity' : 'create')
+          const sessionLabel = getSessionAffinityLabel(sessionKind, t)
           const rawUseChannel = other?.admin_info?.use_channel ?? []
           const useChannel = Array.isArray(rawUseChannel)
             ? rawUseChannel.map(String).filter(Boolean)
@@ -401,14 +415,15 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
                     )}
                     {sessionAffinity?.affinitized &&
                       sessionAffinity.session_id && (
-                        <MessagesSquare
-                          className='absolute -top-1 -right-7 size-3 fill-current text-cyan-500'
-                          aria-label={`${t('Session Affinity')}: ${
+                        <span className='absolute -top-1 -right-7 leading-none'>
+                          {renderSessionAffinityIcon(
+                            sessionKind,
+                            sessionLabel,
                             sensitiveVisible
                               ? sessionAffinity.session_id
                               : '••••'
-                          }`}
-                        />
+                          )}
+                        </span>
                       )}
                   </div>
                   <span className='flex min-w-0 items-center gap-1.5'>
@@ -456,7 +471,7 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
                     {sessionAffinity?.affinitized &&
                       sessionAffinity.session_id && (
                         <div className='border-t pt-1 text-xs'>
-                          <p className='font-medium'>{t('Session Affinity')}</p>
+                          <p className='font-medium'>{sessionLabel}</p>
                           <p>
                             {t('Session ID')}:{' '}
                             <span className='break-all'>
@@ -465,13 +480,8 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
                                 : '••••'}
                             </span>
                           </p>
-                          <p>
-                            {t(
-                              sessionAffinity.cache_hit === true
-                                ? 'Reused'
-                                : 'New'
-                            )}
-                          </p>
+                          {sessionKind === 'create' && <p>{t('New')}</p>}
+                          {sessionKind === 'affinity' && <p>{t('Reused')}</p>}
                         </div>
                       )}
                   </div>
@@ -788,4 +798,50 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
   )
 
   return columns
+}
+
+function getSessionAffinityLabel(
+  kind: string,
+  t: (key: string) => string
+): string {
+  if (kind === 'create') return t('Created session')
+  if (kind === 'move') return t('Moved session')
+  if (kind === 'invalidate') return t('Invalidated session')
+  return t('Session Affinity')
+}
+
+/** 会话标识图标：新建会话与亲和命中必须使用不同图标和颜色。 */
+function renderSessionAffinityIcon(
+  kind: string,
+  label: string,
+  sessionId: string
+) {
+  const ariaLabel = `${label}: ${sessionId}`
+  if (kind === 'create') {
+    return (
+      <MessageSquarePlus
+        className='size-3 text-emerald-500'
+        aria-label={ariaLabel}
+      />
+    )
+  }
+  if (kind === 'move') {
+    return (
+      <ArrowLeftRight
+        className='size-3 text-amber-500'
+        aria-label={ariaLabel}
+      />
+    )
+  }
+  if (kind === 'invalidate') {
+    return (
+      <MessageSquareX className='size-3 text-red-500' aria-label={ariaLabel} />
+    )
+  }
+  return (
+    <MessagesSquare
+      className='size-3 fill-current text-cyan-500'
+      aria-label={ariaLabel}
+    />
+  )
 }
