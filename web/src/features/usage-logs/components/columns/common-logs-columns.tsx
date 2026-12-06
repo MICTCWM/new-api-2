@@ -336,7 +336,10 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
             sessionAffinity?.kind ??
             sessionAffinity?.event ??
             (sessionAffinity?.cache_hit === true ? 'affinity' : 'create')
-          const sessionLabel = getSessionAffinityLabel(sessionKind, t)
+          const sessionBadge =
+            sessionAffinity?.affinitized && sessionAffinity.session_id
+              ? getSessionAffinityBadge(sessionKind, t)
+              : null
           const rawUseChannel = other?.admin_info?.use_channel ?? []
           const useChannel = Array.isArray(rawUseChannel)
             ? rawUseChannel.map(String).filter(Boolean)
@@ -413,20 +416,18 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
                         <Sparkles className='size-3 fill-current' />
                       </button>
                     )}
-                    {sessionAffinity?.affinitized &&
-                      sessionAffinity.session_id && (
-                        <span className='absolute -top-1 -right-7 leading-none'>
-                          {renderSessionAffinityIcon(
-                            sessionKind,
-                            sessionLabel,
-                            sensitiveVisible
-                              ? sessionAffinity.session_id
-                              : '••••'
-                          )}
-                        </span>
-                      )}
                   </div>
                   <span className='flex min-w-0 items-center gap-1.5'>
+                    {sessionBadge && (
+                      <StatusBadge
+                        label={sessionBadge.label}
+                        icon={sessionBadge.icon}
+                        variant={sessionBadge.variant}
+                        size='sm'
+                        copyable={false}
+                        className='h-5 shrink-0 !px-1.5 !text-xs [&_span]:!text-xs'
+                      />
+                    )}
                     {log.channel_name && (
                       <span className='text-muted-foreground/70 truncate [font-family:var(--font-body)] !text-xs'>
                         {channelName}
@@ -471,7 +472,7 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
                     {sessionAffinity?.affinitized &&
                       sessionAffinity.session_id && (
                         <div className='border-t pt-1 text-xs'>
-                          <p className='font-medium'>{sessionLabel}</p>
+                          <p className='font-medium'>{sessionBadge?.title}</p>
                           <p>
                             {t('Session ID')}:{' '}
                             <span className='break-all'>
@@ -480,8 +481,6 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
                                 : '••••'}
                             </span>
                           </p>
-                          {sessionKind === 'create' && <p>{t('New')}</p>}
-                          {sessionKind === 'affinity' && <p>{t('Reused')}</p>}
                         </div>
                       )}
                   </div>
@@ -800,48 +799,35 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
   return columns
 }
 
-function getSessionAffinityLabel(
-  kind: string,
-  t: (key: string) => string
-): string {
-  if (kind === 'create') return t('Created session')
-  if (kind === 'move') return t('Moved session')
-  if (kind === 'invalidate') return t('Invalidated session')
-  return t('Session Affinity')
-}
-
-/** 会话标识图标：新建会话与亲和命中必须使用不同图标和颜色。 */
-function renderSessionAffinityIcon(
-  kind: string,
-  label: string,
-  sessionId: string
-) {
-  const ariaLabel = `${label}: ${sessionId}`
+function getSessionAffinityBadge(kind: string, t: (key: string) => string) {
   if (kind === 'create') {
-    return (
-      <MessageSquarePlus
-        className='size-3 text-emerald-500'
-        aria-label={ariaLabel}
-      />
-    )
+    return {
+      label: t('New'),
+      title: t('Created session'),
+      variant: 'green' as const,
+      icon: MessageSquarePlus,
+    }
   }
   if (kind === 'move') {
-    return (
-      <ArrowLeftRight
-        className='size-3 text-amber-500'
-        aria-label={ariaLabel}
-      />
-    )
+    return {
+      label: t('Moved session'),
+      title: t('Moved session'),
+      variant: 'amber' as const,
+      icon: ArrowLeftRight,
+    }
   }
   if (kind === 'invalidate') {
-    return (
-      <MessageSquareX className='size-3 text-red-500' aria-label={ariaLabel} />
-    )
+    return {
+      label: t('Invalidated session'),
+      title: t('Invalidated session'),
+      variant: 'red' as const,
+      icon: MessageSquareX,
+    }
   }
-  return (
-    <MessagesSquare
-      className='size-3 fill-current text-cyan-500'
-      aria-label={ariaLabel}
-    />
-  )
+  return {
+    label: t('Reused'),
+    title: t('Reused session'),
+    variant: 'blue' as const,
+    icon: MessagesSquare,
+  }
 }
