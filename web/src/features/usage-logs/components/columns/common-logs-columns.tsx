@@ -418,16 +418,7 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
                     )}
                   </div>
                   <span className='flex min-w-0 items-center gap-1.5'>
-                    {sessionBadge && (
-                      <StatusBadge
-                        label={sessionBadge.label}
-                        icon={sessionBadge.icon}
-                        variant={sessionBadge.variant}
-                        size='sm'
-                        copyable={false}
-                        className='h-5 shrink-0 !px-1.5 !text-xs [&_span]:!text-xs'
-                      />
-                    )}
+                    {sessionBadge && renderSessionAffinityIcon(sessionBadge)}
                     {log.channel_name && (
                       <span className='text-muted-foreground/70 truncate [font-family:var(--font-body)] !text-xs'>
                         {channelName}
@@ -802,32 +793,55 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
 function getSessionAffinityBadge(kind: string, t: (key: string) => string) {
   if (kind === 'create') {
     return {
-      label: t('New'),
       title: t('Created session'),
-      variant: 'green' as const,
+      chipClass: 'bg-emerald-500/10',
+      iconClass: 'text-emerald-600 dark:text-emerald-400',
       icon: MessageSquarePlus,
     }
   }
   if (kind === 'move') {
     return {
-      label: t('Moved session'),
       title: t('Moved session'),
-      variant: 'amber' as const,
+      chipClass: 'bg-amber-500/10',
+      iconClass: 'text-amber-600 dark:text-amber-400',
       icon: ArrowLeftRight,
     }
   }
   if (kind === 'invalidate') {
     return {
-      label: t('Invalidated session'),
       title: t('Invalidated session'),
-      variant: 'red' as const,
+      chipClass: 'bg-red-500/10',
+      iconClass: 'text-red-600 dark:text-red-400',
       icon: MessageSquareX,
     }
   }
   return {
-    label: t('Reused'),
     title: t('Reused session'),
-    variant: 'blue' as const,
+    chipClass: 'bg-sky-500/10',
+    iconClass: 'text-sky-600 dark:text-sky-400',
     icon: MessagesSquare,
   }
+}
+
+/** 会话标识只用图标：彩色圆底 + 语义图标，悬停看完整说明。 */
+function renderSessionAffinityIcon(badge: {
+  title: string
+  chipClass: string
+  iconClass: string
+  icon: typeof MessageSquarePlus
+}) {
+  const Icon = badge.icon
+  return (
+    <span
+      role='img'
+      aria-label={badge.title}
+      title={badge.title}
+      className={cn(
+        'inline-flex size-5 shrink-0 items-center justify-center rounded-full',
+        badge.chipClass
+      )}
+    >
+      <Icon className={cn('size-3', badge.iconClass)} aria-hidden='true' />
+    </span>
+  )
 }
