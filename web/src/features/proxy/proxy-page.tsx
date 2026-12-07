@@ -333,7 +333,15 @@ function RuleTable(props: RuleTableProps) {
               {
                 id: 'channels',
                 header: t('Channels Bound'),
-                cell: (rule) => rule.channel_ids.length,
+                cell: (rule) => {
+                  const accounts = rule.account_ids?.length ?? 0
+                  return accounts > 0
+                    ? t('{{channels}} channels · {{accounts}} accounts', {
+                        channels: rule.channel_ids.length,
+                        accounts,
+                      })
+                    : rule.channel_ids.length
+                },
               },
               {
                 id: 'node',

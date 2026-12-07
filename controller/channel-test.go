@@ -213,6 +213,7 @@ func testChannelWithGroup(ctx context.Context, channel *model.Channel, testUserI
 		}
 		if poolAccount != nil {
 			common.SetContextKey(c, constant.ContextKeyCommandGoAccountKey, poolAccount.ApiKey)
+			applyCommandPoolAccountProxy(c, poolAccount.Proxy, channel.GetSetting().Proxy)
 		} else if channel.Type != constant.ChannelTypeCommand {
 			poolErr := errors.New(constant.CommandGoPoolEmptyMessage)
 			return testResult{

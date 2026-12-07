@@ -50,8 +50,11 @@ type CommandGoAccount struct {
 	// WindowUsage 是 5 小时/周/月窗口 JSON 快照。
 	WindowUsage    string `json:"window_usage" gorm:"type:text"`
 	QuotaAvailable bool   `json:"quota_available" gorm:"not null;default:false"`
-	CreatedAt      int64  `json:"created_at" gorm:"bigint"`
-	UpdatedAt      int64  `json:"updated_at" gorm:"bigint"`
+	// Proxy 是该账号专属的出口代理（由代理规则按账号选择写入）。非空时覆盖
+	// 渠道级 Proxy，只影响本账号的上游请求；为空时沿用渠道代理（兼容旧行为）。
+	Proxy     string `json:"proxy" gorm:"type:varchar(512);not null;default:''"`
+	CreatedAt int64  `json:"created_at" gorm:"bigint"`
+	UpdatedAt int64  `json:"updated_at" gorm:"bigint"`
 }
 
 // CommandGoCreditsSnapshot 对应 Credits 字段的 JSON 结构。
@@ -131,6 +134,38 @@ func ListCommandGoAccountsByChannel(channelID int) ([]CommandGoAccount, error) {
 		return nil, err
 	}
 	return accounts, nil
+}
+
+// ListCommandGoAccountsByIDs 按账号 ID 批量读取，供代理规则校验账号归属与回填。
+func ListCommandGoAccountsByIDs(ids []uint) ([]CommandGoAccount, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var accounts []CommandGoAccount
+	if err := DB.Where("id IN ?", ids).Order("id ASC").Find(&accounts).Error; err != nil {
+		return nil, err
+	}
+	return accounts, nil
+}
+
+// SetCommandGoAccountProxy 为一批账号写入专属代理；proxy 为空即清除。
+func SetCommandGoAccountProxy(ids []uint, proxy string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return DB.Model(&CommandGoAccount{}).Where("id IN ?", ids).Update("proxy", proxy).Error
+}
+
+// ClearCommandGoAccountProxyIfMatches 只清除代理恰好等于 proxy 的账号，
+// 避免规则删除/编辑时误清管理员后来手动设置的账号代理。返回清除数量。
+func ClearCommandGoAccountProxyIfMatches(ids []uint, proxy string) (int64, error) {
+	if len(ids) == 0 || proxy == "" {
+		return 0, nil
+	}
+	res := DB.Model(&CommandGoAccount{}).
+		Where("id IN ? AND proxy = ?", ids, proxy).
+		Update("proxy", "")
+	return res.RowsAffected, res.Error
 }
 
 func CountCommandGoAccountsByChannel(channelID int) (int64, error) {

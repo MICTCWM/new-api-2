@@ -692,9 +692,16 @@ var upgrader = websocket.Upgrader{
 func applyCommandPoolAttempt(c *gin.Context, attempt commandPoolAttempt) *commandGoAttemptAccount {
 	if attempt.account != nil {
 		common.SetContextKey(c, constant.ContextKeyCommandGoAccountKey, attempt.account.key)
+		if attempt.pooled {
+			applyCommandPoolAccountProxy(c, attempt.account.proxy, attempt.baseProxy)
+		}
 		return attempt.account
 	}
 	common.SetContextKey(c, constant.ContextKeyCommandGoAccountKey, "")
+	if attempt.pooled {
+		// 同渠道重试可能换到没有专属代理的账号，必须还原渠道自己的出口。
+		applyContextChannelProxy(c, attempt.baseProxy)
+	}
 	return nil
 }
 

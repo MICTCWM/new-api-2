@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/commandgo"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
@@ -419,8 +420,9 @@ func isCommandGoQuotaCode(code string) bool {
 // commandGoAttemptAccount captures the pool account used by one upstream
 // attempt so its outcome can be attributed after the relay returns.
 type commandGoAttemptAccount struct {
-	id  uint
-	key string
+	id    uint
+	key   string
+	proxy string
 }
 
 // commandPoolAttempt is the outcome of resolving the shared account pool for a
@@ -432,6 +434,9 @@ type commandPoolAttempt struct {
 	// account is the selected pool account, nil when the attempt must run on the
 	// channel's own key.
 	account *commandGoAttemptAccount
+	// baseProxy 是渠道自身的代理设置，用于账号级代理未命中时把请求还原到
+	// 渠道默认出口（同渠道重试不会重新执行 SetupContextForSelectedChannel）。
+	baseProxy string
 	// poolEmpty reports a channel whose pool holds no usable account and that has
 	// no channel key to fall back on. Such a channel must be skipped instead of
 	// calling upstream.
@@ -453,14 +458,18 @@ func resolveCommandPoolAttempt(channel *model.Channel) (commandPoolAttempt, erro
 		return commandPoolAttempt{pooled: true}, err
 	}
 	if poolAccount != nil {
-		return commandPoolAttempt{pooled: true, account: newCommandGoAttemptAccount(poolAccount)}, nil
+		return commandPoolAttempt{
+			pooled:    true,
+			account:   newCommandGoAttemptAccount(poolAccount),
+			baseProxy: strings.TrimSpace(channel.GetSetting().Proxy),
+		}, nil
 	}
 	// Command (62) falls back to its own channel key, but only when it has one.
 	// A pooled 62 channel may leave its key empty while accounts come from the
 	// pool, so an exhausted pool must fail like Command Go (63) instead of
 	// reaching the adaptor with no credential at all.
 	if channel.Type == constant.ChannelTypeCommand && strings.TrimSpace(channel.Key) != "" {
-		return commandPoolAttempt{pooled: true}, nil
+		return commandPoolAttempt{pooled: true, baseProxy: strings.TrimSpace(channel.GetSetting().Proxy)}, nil
 	}
 	return commandPoolAttempt{pooled: true, poolEmpty: true}, nil
 }
@@ -469,7 +478,28 @@ func newCommandGoAttemptAccount(account *model.CommandGoAccount) *commandGoAttem
 	if account == nil {
 		return nil
 	}
-	return &commandGoAttemptAccount{id: account.Id, key: account.ApiKey}
+	return &commandGoAttemptAccount{id: account.Id, key: account.ApiKey, proxy: account.Proxy}
+}
+
+// applyContextChannelProxy 覆盖本次请求的渠道代理设置。空值表示还原为渠道
+// 自身配置（用于同渠道重试切换账号时清除上一个账号的专属代理）。
+func applyContextChannelProxy(c *gin.Context, proxyURL string) {
+	setting, ok := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting)
+	if !ok {
+		return
+	}
+	setting.Proxy = strings.TrimSpace(proxyURL)
+	common.SetContextKey(c, constant.ContextKeyChannelSetting, setting)
+}
+
+// applyCommandPoolAccountProxy 把账号专属代理覆盖到本次请求的渠道设置上；
+// 账号未配置专属代理时保持渠道级代理。
+func applyCommandPoolAccountProxy(c *gin.Context, accountProxy string, baseProxy string) {
+	if strings.TrimSpace(accountProxy) == "" {
+		applyContextChannelProxy(c, baseProxy)
+		return
+	}
+	applyContextChannelProxy(c, accountProxy)
 }
 
 // recordSuccess clears the failure counters for the account.

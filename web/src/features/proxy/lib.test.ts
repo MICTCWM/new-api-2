@@ -74,19 +74,20 @@ describe('makeProxyRulePayload', () => {
   test('resolves the selected node by index and copies form fields', () => {
     const nodes = [makeNode({ name: 'a' }), makeNode({ name: 'b' })]
     const payload = makeProxyRulePayload(
-      { name: 'rule', channel_ids: [1, 2], nodeIndex: 1 },
+      { name: 'rule', channel_ids: [1, 2], account_ids: [11], nodeIndex: 1 },
       nodes
     )
     expect(payload).toEqual({
       name: 'rule',
       channel_ids: [1, 2],
+      account_ids: [11],
       node: nodes[1],
     })
   })
 
   test('passes the out-of-range node through as-is (schema guards the UI)', () => {
     const payload = makeProxyRulePayload(
-      { name: 'rule', channel_ids: [1], nodeIndex: 9 },
+      { name: 'rule', channel_ids: [1], account_ids: [], nodeIndex: 9 },
       [makeNode()]
     )
     expect(payload.node).toBeUndefined()

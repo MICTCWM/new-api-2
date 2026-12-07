@@ -18,8 +18,9 @@ type proxySubscriptionRequest struct {
 }
 
 type proxyRuleRequest struct {
-	Name       string     `json:"name"`
-	ChannelIDs []int      `json:"channel_ids"`
+	Name       string        `json:"name"`
+	ChannelIDs []int         `json:"channel_ids"`
+	AccountIDs []uint        `json:"account_ids"`
 	Node       proxypkg.Node `json:"node"`
 }
 
@@ -48,9 +49,9 @@ func UpdateProxySubscription(c *gin.Context) {
 	}
 	bindable := countBindableNodes(nodes)
 	common.ApiSuccess(c, gin.H{
-		"node_count":      len(nodes),
-		"bindable_count":  bindable,
-		"nodes":           nodes,
+		"node_count":     len(nodes),
+		"bindable_count": bindable,
+		"nodes":          nodes,
 	})
 }
 
@@ -85,7 +86,7 @@ func CreateProxyRule(c *gin.Context) {
 		common.ApiErrorMsg(c, "invalid request body")
 		return
 	}
-	rule, err := service.CreateProxyRule(c.Request.Context(), req.Name, req.ChannelIDs, req.Node)
+	rule, err := service.CreateProxyRule(c.Request.Context(), req.Name, req.ChannelIDs, req.AccountIDs, req.Node)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -101,7 +102,7 @@ func UpdateProxyRule(c *gin.Context) {
 		common.ApiErrorMsg(c, "invalid request body")
 		return
 	}
-	rule, err := service.UpdateProxyRule(c.Request.Context(), id, req.Name, req.ChannelIDs, req.Node)
+	rule, err := service.UpdateProxyRule(c.Request.Context(), id, req.Name, req.ChannelIDs, req.AccountIDs, req.Node)
 	if err != nil {
 		common.ApiError(c, err)
 		return

@@ -54,6 +54,8 @@ export const PROXY_RULE_FORM_SCHEMA = z.object({
   channel_ids: z
     .array(z.number().int().min(1))
     .min(1, 'Select at least one channel'),
+  // 号池账号白名单：空数组 = 整条渠道代理（兼容历史规则）。
+  account_ids: z.array(z.number().int().min(1)),
   nodeIndex: z.number().int().min(0, 'Select a proxy node'),
 })
 
@@ -72,6 +74,7 @@ export function makeProxyRulePayload(
   return {
     name: values.name,
     channel_ids: values.channel_ids,
+    account_ids: values.account_ids,
     // `node` is guaranteed by the schema (nodeIndex >= 0), but guard against a
     // stale out-of-range index just in case the node list changed mid-edit.
     node: node,

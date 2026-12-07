@@ -40,6 +40,11 @@ export type ProxyRule = {
   id: string
   name: string
   channel_ids: number[]
+  /**
+   * 号池账号白名单：仅 Command/Command Go 聚合渠道下可选。
+   * 为空表示按渠道整体代理（历史行为），否则只代理这些账号。
+   */
+  account_ids?: number[]
   node: ProxyNode
   proxy_url?: string
   relay_port?: number
@@ -103,6 +108,7 @@ export type SaveSubscriptionParams = {
 export type CreateProxyRuleParams = {
   name: string
   channel_ids: number[]
+  account_ids: number[]
   node: ProxyNode
 }
 

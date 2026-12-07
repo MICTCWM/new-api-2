@@ -37,7 +37,7 @@ func newProxyManageTestDB(t *testing.T) *gorm.DB {
 	previousMemoryCache := common.MemoryCacheEnabled
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.Option{}))
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.Option{}, &model.CommandGoAccount{}))
 	model.DB = db
 	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
 	common.MemoryCacheEnabled = false
@@ -132,7 +132,7 @@ func TestUpdateProxyRule_EditsNameChannelsAndNode(t *testing.T) {
 
 	updated, err := UpdateProxyRule(
 		context.Background(), target.ID, "renamed",
-		[]int{kept.Id, added.Id}, mkDirectNode("new-node", "10.0.0.9", 1080),
+		[]int{kept.Id, added.Id}, nil, mkDirectNode("new-node", "10.0.0.9", 1080),
 	)
 	require.NoError(t, err)
 	assert.Equal(t, "renamed", updated.Name)
@@ -172,11 +172,11 @@ func TestUpdateProxyRule_ValidatesInput(t *testing.T) {
 
 	ctx := context.Background()
 
-	_, err := UpdateProxyRule(ctx, "missing", "n", []int{ch.Id}, mkDirectNode("n", "10.0.0.8", 1080))
+	_, err := UpdateProxyRule(ctx, "missing", "n", []int{ch.Id}, nil, mkDirectNode("n", "10.0.0.8", 1080))
 	require.Error(t, err)
-	_, err = UpdateProxyRule(ctx, "rule-x", "  ", []int{ch.Id}, mkDirectNode("n", "10.0.0.8", 1080))
+	_, err = UpdateProxyRule(ctx, "rule-x", "  ", []int{ch.Id}, nil, mkDirectNode("n", "10.0.0.8", 1080))
 	require.Error(t, err)
-	_, err = UpdateProxyRule(ctx, "rule-x", "n", []int{}, mkDirectNode("n", "10.0.0.8", 1080))
+	_, err = UpdateProxyRule(ctx, "rule-x", "n", []int{}, nil, mkDirectNode("n", "10.0.0.8", 1080))
 	require.Error(t, err)
 
 	rules := LoadProxyRules()

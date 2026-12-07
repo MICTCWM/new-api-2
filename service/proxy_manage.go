@@ -29,6 +29,8 @@ const (
 	subscriptionFetchTimeout = 30 * time.Second
 	// maxRuleChannels 单条规则可管理的渠道数量上限。
 	maxRuleChannels = 500
+	// maxRuleAccounts 单条规则可绑定的号池账号数量上限。
+	maxRuleAccounts = 5000
 	// maxSubscriptionNodes 订阅解析出的节点数量上限，超出拒绝保存以避免 option 巨型 JSON。
 	maxSubscriptionNodes = 5000
 )
@@ -234,6 +236,269 @@ func normalizeChannelIDs(ids []int) ([]int, error) {
 	return out, nil
 }
 
+// ---------------------------------------------------------------------------
+// Command 号池账号级代理
+// ---------------------------------------------------------------------------
+
+// normalizeRuleAccountIDs 去重并限制单条规则可绑定的号池账号数量。
+func normalizeRuleAccountIDs(ids []uint) ([]uint, error) {
+	seen := make(map[uint]struct{}, len(ids))
+	out := make([]uint, 0, len(ids))
+	for _, id := range ids {
+		if id == 0 {
+			return nil, errors.New("invalid account id: 0")
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		if len(out) >= maxRuleAccounts {
+			return nil, fmt.Errorf("规则绑定的号池账号数量超过上限（%d）", maxRuleAccounts)
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out, nil
+}
+
+// resolveRuleAccounts 校验每个账号确实属于本次选中的 Command 聚合渠道。返回去重后的
+// 账号 ID 与账号->渠道映射；账号列表为空表示按渠道整体代理。
+func resolveRuleAccounts(channelIDs []int, accountIDs []uint, channels map[int]*model.Channel) ([]uint, map[uint]int, error) {
+	ids, err := normalizeRuleAccountIDs(accountIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(ids) == 0 {
+		return nil, nil, nil
+	}
+	selected := make(map[int]struct{}, len(channelIDs))
+	for _, cid := range channelIDs {
+		selected[cid] = struct{}{}
+	}
+	accounts, err := model.ListCommandGoAccountsByIDs(ids)
+	if err != nil {
+		return nil, nil, fmt.Errorf("读取号池账号失败: %w", err)
+	}
+	accountChannel := make(map[uint]int, len(accounts))
+	for _, account := range accounts {
+		accountChannel[account.Id] = account.ChannelId
+	}
+	for _, id := range ids {
+		cid, ok := accountChannel[id]
+		if !ok {
+			return nil, nil, fmt.Errorf("号池账号 %d 不存在", id)
+		}
+		if _, ok := selected[cid]; !ok {
+			return nil, nil, fmt.Errorf("号池账号 %d 不属于所选渠道", id)
+		}
+		ch := channels[cid]
+		if ch == nil || !model.ChannelUsesCommandAccountPool(ch) {
+			return nil, nil, fmt.Errorf("渠道 %d 不是 Command 聚合渠道，无法按账号选择", cid)
+		}
+	}
+	return ids, accountChannel, nil
+}
+
+// splitRuleChannelModes 把规则选中的渠道分成两类：整条渠道代理（写渠道级 Proxy）与
+// 账号级代理（只写所选账号的 Proxy，不碰渠道级 Proxy）。
+func splitRuleChannelModes(channelIDs []int, accountChannel map[uint]int) ([]int, map[int]struct{}) {
+	selected := make(map[int]struct{}, len(channelIDs))
+	for _, cid := range channelIDs {
+		selected[cid] = struct{}{}
+	}
+	accountMode := make(map[int]struct{}, len(accountChannel))
+	for _, cid := range accountChannel {
+		if _, ok := selected[cid]; ok {
+			accountMode[cid] = struct{}{}
+		}
+	}
+	whole := make([]int, 0, len(channelIDs))
+	for _, cid := range channelIDs {
+		if _, ok := accountMode[cid]; ok {
+			continue
+		}
+		whole = append(whole, cid)
+	}
+	return whole, accountMode
+}
+
+// collectAccountChannels 汇总规则清单与额外账号 ID 的 账号->渠道 映射；读取失败返回 nil，
+// 调用方据此跳过孤儿账号清理而不是误删全部绑定。
+func collectAccountChannels(rules []operation_setting.Rule, extra []uint) map[uint]int {
+	ids := make([]uint, 0, len(extra))
+	seen := make(map[uint]struct{}, len(extra))
+	appendID := func(id uint) {
+		if id == 0 {
+			return
+		}
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	for _, id := range extra {
+		appendID(id)
+	}
+	for _, rule := range rules {
+		for _, id := range rule.AccountIDs {
+			appendID(id)
+		}
+	}
+	if len(ids) == 0 {
+		return map[uint]int{}
+	}
+	accounts, err := model.ListCommandGoAccountsByIDs(ids)
+	if err != nil {
+		return nil
+	}
+	out := make(map[uint]int, len(accounts))
+	for _, account := range accounts {
+		out[account.Id] = account.ChannelId
+	}
+	return out
+}
+
+// pruneRuleAccounts 把规则中不属于其 ChannelIDs 的账号绑定剔除（渠道被其它规则接管、
+// 或账号已被删除时）。accountChannel 为 nil 时放弃清理。
+func pruneRuleAccounts(rules []operation_setting.Rule, accountChannel map[uint]int) []operation_setting.Rule {
+	if accountChannel == nil {
+		return rules
+	}
+	for i := range rules {
+		if len(rules[i].AccountIDs) == 0 {
+			continue
+		}
+		channels := make(map[int]struct{}, len(rules[i].ChannelIDs))
+		for _, cid := range rules[i].ChannelIDs {
+			channels[cid] = struct{}{}
+		}
+		kept := make([]uint, 0, len(rules[i].AccountIDs))
+		for _, id := range rules[i].AccountIDs {
+			if cid, ok := accountChannel[id]; ok {
+				if _, owned := channels[cid]; owned {
+					kept = append(kept, id)
+				}
+			}
+		}
+		rules[i].AccountIDs = kept
+	}
+	return rules
+}
+
+// clearStrippedRuleAccountProxies 清理因"后写覆盖"而从其它规则中移除的账号代理。
+// 渠道被新规则接管后，旧规则在该渠道上的账号绑定会被 pruneRuleAccounts 摘掉；
+// 若不清理，这些账号仍带着旧规则的 Proxy 在请求期覆盖新规则。
+func clearStrippedRuleAccountProxies(before, after []operation_setting.Rule) error {
+	accountChannel := collectAccountChannels(before, nil)
+	if accountChannel == nil {
+		return nil
+	}
+	afterByID := make(map[string]operation_setting.Rule, len(after))
+	for _, rule := range after {
+		afterByID[rule.ID] = rule
+	}
+	var errs []string
+	for _, old := range before {
+		if len(old.AccountIDs) == 0 {
+			continue
+		}
+		next, ok := afterByID[old.ID]
+		removed := old.AccountIDs
+		if ok {
+			removed = diffAccountIDs(old.AccountIDs, next.AccountIDs)
+		}
+		if len(removed) == 0 {
+			continue
+		}
+		// 只清理确实不再属于该规则渠道的账号，避免误清同一账号在其它规则中的绑定。
+		keep := make([]uint, 0, len(removed))
+		for _, id := range removed {
+			cid, found := accountChannel[id]
+			if !found {
+				continue
+			}
+			if ok {
+				stillOwned := false
+				for _, c := range next.ChannelIDs {
+					if c == cid {
+						stillOwned = true
+						break
+					}
+				}
+				if stillOwned {
+					// 渠道仍在规则内，只是用户取消勾选；UpdateProxyRule 已负责清理。
+					continue
+				}
+			}
+			keep = append(keep, id)
+		}
+		if len(keep) == 0 {
+			continue
+		}
+		if _, err := clearAccountProxiesIfMatches(keep, old.ProxyURL); err != nil {
+			errs = append(errs, err.Error())
+		}
+	}
+	if len(errs) > 0 {
+		return fmt.Errorf("清理被接管渠道的账号代理失败: %s", strings.Join(errs, "; "))
+	}
+	return nil
+}
+
+// checkAccountBindingsAvailable 拒绝重复绑定：一个号池账号同一时间只能属于
+// 一条代理规则，否则后写覆盖会让前一条规则静默失效，删除时也无法判断归属。
+func checkAccountBindingsAvailable(accountIDs []uint, rules []operation_setting.Rule, excludeRuleID string) error {
+	if len(accountIDs) == 0 {
+		return nil
+	}
+	owner := make(map[uint]string)
+	for _, rule := range rules {
+		if rule.ID == excludeRuleID {
+			continue
+		}
+		for _, id := range rule.AccountIDs {
+			owner[id] = rule.Name
+		}
+	}
+	for _, id := range accountIDs {
+		if name, ok := owner[id]; ok {
+			return fmt.Errorf("号池账号 %d 已被代理规则「%s」使用", id, name)
+		}
+	}
+	return nil
+}
+
+// applyAccountProxies 给账号写入专属代理。
+func applyAccountProxies(accountIDs []uint, proxy string) error {
+	if len(accountIDs) == 0 {
+		return nil
+	}
+	return model.SetCommandGoAccountProxy(accountIDs, proxy)
+}
+
+// clearAccountProxiesIfMatches 只清除代理恰好等于 proxy 的账号，避免误清手工配置。
+func clearAccountProxiesIfMatches(accountIDs []uint, proxy string) (int64, error) {
+	if len(accountIDs) == 0 {
+		return 0, nil
+	}
+	return model.ClearCommandGoAccountProxyIfMatches(accountIDs, proxy)
+}
+
+// diffAccountIDs 返回在 before 中但不在 after 中的账号。
+func diffAccountIDs(before, after []uint) []uint {
+	keep := make(map[uint]struct{}, len(after))
+	for _, id := range after {
+		keep[id] = struct{}{}
+	}
+	out := make([]uint, 0, len(before))
+	for _, id := range before {
+		if _, ok := keep[id]; !ok {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // isSameProxy 比较两个代理是否等价（归一化后比较）；任一为空时只做字符串等价判断。
 // 无法归一化的值退化为全等比较。
 func isSameProxy(a, b string) bool {
@@ -369,7 +634,7 @@ func stripTakenChannels(channelIDs []int, rules []operation_setting.Rule, curren
 
 // CreateProxyRule 创建一条规则：校验输入、归一化代理地址、按后写覆盖解决渠道归属冲突、先持久化规则
 // 再批量写入渠道最后失效缓存。返回新规则；部分渠道写入失败时返回聚合错误（规则已保存并返回）。
-func CreateProxyRule(ctx context.Context, name string, channelIDs []int, node proxypkg.Node) (operation_setting.Rule, error) {
+func CreateProxyRule(ctx context.Context, name string, channelIDs []int, accountIDs []uint, node proxypkg.Node) (operation_setting.Rule, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return operation_setting.Rule{}, errors.New("rule name is required")
@@ -385,18 +650,32 @@ func CreateProxyRule(ctx context.Context, name string, channelIDs []int, node pr
 	defer proxyRuleMutex.Unlock()
 
 	// 合并渠道存在性校验与当前代理收集，一次循环完成（P3-4）。
+	channels := make(map[int]*model.Channel, len(channelIDs))
 	currentProxy := make(map[int]string, len(channelIDs))
 	for _, id := range channelIDs {
 		ch, err := model.GetChannelById(id, true)
 		if err != nil {
 			return operation_setting.Rule{}, fmt.Errorf("channel %d not found: %w", id, err)
 		}
+		channels[id] = ch
 		currentProxy[id] = ch.GetSetting().Proxy
 	}
 
+	accountIDs, accountChannel, err := resolveRuleAccounts(channelIDs, accountIDs, channels)
+	if err != nil {
+		return operation_setting.Rule{}, err
+	}
+	proxyChannelIDs, _ := splitRuleChannelModes(channelIDs, accountChannel)
+
 	rules := LoadProxyRules()
-	// 后写覆盖：把本规则占用的渠道从其它现存规则中移除。
-	rules = stripTakenChannels(channelIDs, rules, currentProxy)
+	if err := checkAccountBindingsAvailable(accountIDs, rules, ""); err != nil {
+		return operation_setting.Rule{}, err
+	}
+	beforeRules := rules
+	// 后写覆盖只接管"整条渠道代理"的渠道；按账号代理的渠道不抢整渠道，
+	// 以便与其它规则共存（账号级代理在请求期覆盖）。
+	rules = stripTakenChannels(proxyChannelIDs, rules, currentProxy)
+	rules = pruneRuleAccounts(rules, collectAccountChannels(rules, accountIDs))
 
 	proxyURL, relayPort, node, resolveErr := ResolveRuleProxyURL(ruleID, node, 0)
 	if resolveErr != nil {
@@ -412,6 +691,7 @@ func CreateProxyRule(ctx context.Context, name string, channelIDs []int, node pr
 		ID:         ruleID,
 		Name:       name,
 		ChannelIDs: channelIDs,
+		AccountIDs: accountIDs,
 		Node:       node,
 		ProxyURL:   proxyURL,
 		RelayPort:  relayPort,
@@ -419,13 +699,28 @@ func CreateProxyRule(ctx context.Context, name string, channelIDs []int, node pr
 	}
 	rules = append(rules, rule)
 
-	// 先落库规则（含 strip 后的结果），再写渠道，最后无条件失效缓存。
+	// 先落库规则（含 strip 后的结果），再写渠道/账号，最后无条件失效缓存。
 	if persistErr := saveProxyRules(rules); persistErr != nil {
 		StopRuleXrayRelay(ruleID)
 		return operation_setting.Rule{}, persistErr
 	}
-	changedOld, applyErr := ApplyProxyToChannels(ctx, channelIDs, proxyURL)
+	accountCleanupErr := clearStrippedRuleAccountProxies(beforeRules, rules)
+	changedOld, applyErr := ApplyProxyToChannels(ctx, proxyChannelIDs, proxyURL)
 	invalidateChangedProxies(changedOld)
+	if accountErr := applyAccountProxies(accountIDs, proxyURL); accountErr != nil {
+		if applyErr != nil {
+			applyErr = fmt.Errorf("%v; %v", applyErr, accountErr)
+		} else {
+			applyErr = accountErr
+		}
+	}
+	if accountCleanupErr != nil {
+		if applyErr != nil {
+			applyErr = fmt.Errorf("%v; %v", applyErr, accountCleanupErr)
+		} else {
+			applyErr = accountCleanupErr
+		}
+	}
 	if applyErr != nil {
 		return rule, applyErr
 	}
@@ -433,12 +728,13 @@ func CreateProxyRule(ctx context.Context, name string, channelIDs []int, node pr
 }
 
 // UpdateProxyRule 编辑规则：可改名称、绑定渠道与节点。
-// - 节点未变化（ShareURL 与类型一致）时保持现有代理地址与中继进程不动；
-// - 节点变化时按旧端口优先重启 Xray 中继，再更新渠道代理；
-// - 新渠道集按"后写覆盖"从其它规则接管渠道；被移出的渠道在其当前代理
-//   恰等于本规则旧代理时清空（避免误清手动配置）。
+//   - 节点未变化（ShareURL 与类型一致）时保持现有代理地址与中继进程不动；
+//   - 节点变化时按旧端口优先重启 Xray 中继，再更新渠道代理；
+//   - 新渠道集按"后写覆盖"从其它规则接管渠道；被移出的渠道在其当前代理
+//     恰等于本规则旧代理时清空（避免误清手动配置）。
+//
 // 返回更新后的规则；部分渠道写入失败时返回聚合错误（规则已保存并返回）。
-func UpdateProxyRule(ctx context.Context, id string, name string, channelIDs []int, node proxypkg.Node) (operation_setting.Rule, error) {
+func UpdateProxyRule(ctx context.Context, id string, name string, channelIDs []int, accountIDs []uint, node proxypkg.Node) (operation_setting.Rule, error) {
 	id = strings.TrimSpace(id)
 	name = strings.TrimSpace(name)
 	if id == "" {
@@ -470,17 +766,29 @@ func UpdateProxyRule(ctx context.Context, id string, name string, channelIDs []i
 	}
 
 	// 合并渠道存在性校验与当前代理收集。
+	channels := make(map[int]*model.Channel, len(channelIDs))
 	currentProxy := make(map[int]string, len(channelIDs))
 	for _, cid := range channelIDs {
 		ch, err := model.GetChannelById(cid, true)
 		if err != nil {
 			return operation_setting.Rule{}, fmt.Errorf("channel %d not found: %w", cid, err)
 		}
+		channels[cid] = ch
 		currentProxy[cid] = ch.GetSetting().Proxy
 	}
 
+	accountIDs, accountChannel, err := resolveRuleAccounts(channelIDs, accountIDs, channels)
+	if err != nil {
+		return operation_setting.Rule{}, err
+	}
+	if err := checkAccountBindingsAvailable(accountIDs, rules, id); err != nil {
+		return operation_setting.Rule{}, err
+	}
+	proxyChannelIDs, newAccountMode := splitRuleChannelModes(channelIDs, accountChannel)
+	oldAccountChannel := collectAccountChannels(nil, old.AccountIDs)
+	_, oldAccountMode := splitRuleChannelModes(old.ChannelIDs, oldAccountChannel)
+
 	// 节点是否变化：类型/服务器/端口/分享链接任一变化即视为新节点。
-	// 直连节点的身份是 server:port，中继节点的身份是 ShareURL。
 	nodeChanged := !strings.EqualFold(strings.TrimSpace(node.Type), strings.TrimSpace(old.Node.Type)) ||
 		strings.TrimSpace(node.Server) != strings.TrimSpace(old.Node.Server) ||
 		node.Port != old.Node.Port ||
@@ -511,26 +819,38 @@ func UpdateProxyRule(ctx context.Context, id string, name string, channelIDs []i
 	}
 
 	// 渠道变更集合：新集合接管其它规则中冲突的渠道；被移出的渠道按旧代理清空。
-	removed := make([]int, 0, len(old.ChannelIDs))
+	// 由"整渠道代理"改为"账号级代理"的渠道也要清空渠道级代理，否则未选中的账号
+	// 会继续走这条规则的出口。
+	clearIDs := make([]int, 0, len(old.ChannelIDs))
 	newSet := make(map[int]struct{}, len(channelIDs))
 	for _, cid := range channelIDs {
 		newSet[cid] = struct{}{}
 	}
 	for _, cid := range old.ChannelIDs {
 		if _, kept := newSet[cid]; !kept {
-			removed = append(removed, cid)
+			clearIDs = append(clearIDs, cid)
+			continue
 		}
+		if _, isAccount := newAccountMode[cid]; !isAccount {
+			continue
+		}
+		if _, wasAccount := oldAccountMode[cid]; wasAccount {
+			continue
+		}
+		clearIDs = append(clearIDs, cid)
 	}
-
+	beforeRules := rules
 	others := make([]operation_setting.Rule, 0, len(rules))
 	others = append(others, rules[:index]...)
 	others = append(others, rules[index+1:]...)
-	others = stripTakenChannels(channelIDs, others, currentProxy)
+	others = stripTakenChannels(proxyChannelIDs, others, currentProxy)
+	others = pruneRuleAccounts(others, collectAccountChannels(others, accountIDs))
 
 	updated := operation_setting.Rule{
 		ID:         id,
 		Name:       name,
 		ChannelIDs: channelIDs,
+		AccountIDs: accountIDs,
 		Node:       node,
 		ProxyURL:   proxyURL,
 		RelayPort:  relayPort,
@@ -544,13 +864,14 @@ func UpdateProxyRule(ctx context.Context, id string, name string, channelIDs []i
 	copy(others[insertAt+1:], others[insertAt:])
 	others[insertAt] = updated
 
-	// 先落库规则，再写渠道/清渠道，最后失效缓存。
+	// 先落库规则，再写渠道/账号，最后失效缓存。
 	if persistErr := saveProxyRules(others); persistErr != nil {
 		return operation_setting.Rule{}, persistErr
 	}
-	changedOld, applyErr := ApplyProxyToChannels(ctx, channelIDs, proxyURL)
-	if len(removed) > 0 {
-		cleared, clearErr := ClearProxyFromChannelsIfMatches(ctx, removed, old.ProxyURL)
+	accountCleanupErr := clearStrippedRuleAccountProxies(beforeRules, others)
+	changedOld, applyErr := ApplyProxyToChannels(ctx, proxyChannelIDs, proxyURL)
+	if len(clearIDs) > 0 {
+		cleared, clearErr := ClearProxyFromChannelsIfMatches(ctx, clearIDs, old.ProxyURL)
 		if cleared > 0 {
 			changedOld = dedupeAppend(changedOld, old.ProxyURL)
 		}
@@ -561,6 +882,32 @@ func UpdateProxyRule(ctx context.Context, id string, name string, channelIDs []i
 				applyErr = clearErr
 			}
 		}
+	}
+	if accountCleanupErr != nil {
+		if applyErr != nil {
+			applyErr = fmt.Errorf("%v; %v", applyErr, accountCleanupErr)
+		} else {
+			applyErr = accountCleanupErr
+		}
+	}
+	// 账号级代理：被移出规则的账号按旧代理清空，新绑定与新节点统一写入。
+	removedAccounts := diffAccountIDs(old.AccountIDs, accountIDs)
+	if _, clearErr := clearAccountProxiesIfMatches(removedAccounts, old.ProxyURL); clearErr != nil {
+		if applyErr != nil {
+			applyErr = fmt.Errorf("%v; %v", applyErr, clearErr)
+		} else {
+			applyErr = clearErr
+		}
+	}
+	if accountErr := applyAccountProxies(accountIDs, proxyURL); accountErr != nil {
+		if applyErr != nil {
+			applyErr = fmt.Errorf("%v; %v", applyErr, accountErr)
+		} else {
+			applyErr = accountErr
+		}
+	}
+	if old.ProxyURL != "" && old.ProxyURL != proxyURL {
+		changedOld = dedupeAppend(changedOld, old.ProxyURL)
 	}
 	invalidateChangedProxies(changedOld)
 	return updated, applyErr
@@ -601,12 +948,16 @@ func DeleteProxyRule(ctx context.Context, id string) error {
 	if cleared > 0 {
 		changedOld = append(changedOld, target.ProxyURL)
 	}
+	// 账号级代理随之清空（仅清除恰好等于本规则代理的账号，保留手工配置）。
+	_, accountErr := clearAccountProxiesIfMatches(target.AccountIDs, target.ProxyURL)
 	StopRuleXrayRelay(id)
+	// 规则删除后该 ProxyURL 不再被本规则使用，简单起见直接失效对应客户端缓存。
+	changedOld = dedupeAppend(changedOld, target.ProxyURL)
 	invalidateChangedProxies(changedOld)
 	if er != nil {
 		return er
 	}
-	return nil
+	return accountErr
 }
 
 // BootstrapProxyXrayRelays 在 DB/Option 就绪后恢复 Xray 中继进程。
