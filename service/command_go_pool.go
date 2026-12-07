@@ -493,6 +493,11 @@ func SelectCommandGoAccount(channelID int) (*model.CommandGoAccount, error) {
 	return model.SelectCommandGoAccount(channelID)
 }
 
+// SelectCommandGoAccountPreferred 优先复用会话绑定的账号，不可用时回退轮换。
+func SelectCommandGoAccountPreferred(channelID int, preferredAccountID uint) (*model.CommandGoAccount, error) {
+	return model.SelectCommandGoAccountPreferred(channelID, preferredAccountID)
+}
+
 // FirstUsableCommandGoAccount returns the first usable pool account without
 // updating the round-robin cursor or account health counters. Quota display and
 // channel tests use it because they only need a credential to read upstream.

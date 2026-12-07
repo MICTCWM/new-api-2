@@ -51,7 +51,7 @@ func TestResolveCommandPoolAttemptUsesPoolAccountForCommandChannel(t *testing.T)
 	channel := createSharedPoolControllerChannel(t, 7401, constant.ChannelTypeCommand, command.Model)
 	createSharedPoolControllerAccount(t, 7401, "user_sharedpool01", model.CommandGoAccountStatusActive)
 
-	attempt, err := resolveCommandPoolAttempt(channel)
+	attempt, err := resolveCommandPoolAttempt(nil, nil, channel)
 	require.NoError(t, err)
 	require.NotNil(t, attempt.account)
 	assert.Equal(t, "user_sharedpool01", attempt.account.key)
@@ -66,7 +66,7 @@ func TestResolveCommandPoolAttemptFallsBackToChannelKeyForCommandChannel(t *test
 	t.Run("no accounts at all", func(t *testing.T) {
 		channel := createSharedPoolControllerChannel(t, 7402, constant.ChannelTypeCommand, command.Model)
 
-		attempt, err := resolveCommandPoolAttempt(channel)
+		attempt, err := resolveCommandPoolAttempt(nil, nil, channel)
 		require.NoError(t, err)
 		assert.Nil(t, attempt.account)
 		assert.False(t, attempt.poolEmpty)
@@ -76,7 +76,7 @@ func TestResolveCommandPoolAttemptFallsBackToChannelKeyForCommandChannel(t *test
 		channel := createSharedPoolControllerChannel(t, 7403, constant.ChannelTypeCommand, command.Model)
 		createSharedPoolControllerAccount(t, 7403, "user_sharedpool02", model.CommandGoAccountStatusNoQuota)
 
-		attempt, err := resolveCommandPoolAttempt(channel)
+		attempt, err := resolveCommandPoolAttempt(nil, nil, channel)
 		require.NoError(t, err)
 		assert.Nil(t, attempt.account)
 		assert.False(t, attempt.poolEmpty, "a 62 channel with its own key falls back to it instead of being skipped")
@@ -86,7 +86,7 @@ func TestResolveCommandPoolAttemptFallsBackToChannelKeyForCommandChannel(t *test
 		channel := createSharedPoolControllerChannel(t, 7404, constant.ChannelTypeOpenAI, "gpt-4o")
 		createSharedPoolControllerAccount(t, 7404, "user_sharedpool03", model.CommandGoAccountStatusActive)
 
-		attempt, err := resolveCommandPoolAttempt(channel)
+		attempt, err := resolveCommandPoolAttempt(nil, nil, channel)
 		require.NoError(t, err)
 		assert.Nil(t, attempt.account)
 		assert.False(t, attempt.poolEmpty)
@@ -103,7 +103,7 @@ func TestResolveCommandPoolAttemptKeepsPoolEmptyForCommandChannelWithoutKey(t *t
 	require.NoError(t, model.DB.Save(channel).Error)
 	createSharedPoolControllerAccount(t, 7406, "user_sharedpool05", model.CommandGoAccountStatusNoQuota)
 
-	attempt, err := resolveCommandPoolAttempt(channel)
+	attempt, err := resolveCommandPoolAttempt(nil, nil, channel)
 	require.NoError(t, err)
 	assert.Nil(t, attempt.account)
 	assert.True(t, attempt.poolEmpty)
@@ -116,14 +116,14 @@ func TestResolveCommandPoolAttemptKeepsPoolEmptyForCommandGo(t *testing.T) {
 	channel := createSharedPoolControllerChannel(t, 7405, constant.ChannelTypeCommandGo, command.V41Model)
 	createSharedPoolControllerAccount(t, 7405, "user_sharedpool04", model.CommandGoAccountStatusError)
 
-	attempt, err := resolveCommandPoolAttempt(channel)
+	attempt, err := resolveCommandPoolAttempt(nil, nil, channel)
 	require.NoError(t, err)
 	assert.Nil(t, attempt.account)
 	assert.True(t, attempt.poolEmpty)
 }
 
 func TestResolveCommandPoolAttemptWithNilChannel(t *testing.T) {
-	attempt, err := resolveCommandPoolAttempt(nil)
+	attempt, err := resolveCommandPoolAttempt(nil, nil, nil)
 	require.NoError(t, err)
 	assert.Nil(t, attempt.account)
 	assert.False(t, attempt.poolEmpty)
@@ -166,13 +166,13 @@ func TestRelayAttemptClearsStaleCommandPoolAccountKey(t *testing.T) {
 
 	c := newSharedPoolControllerContext(t)
 
-	pooledAttempt, err := resolveCommandPoolAttempt(pooled)
+	pooledAttempt, err := resolveCommandPoolAttempt(nil, nil, pooled)
 	require.NoError(t, err)
 	require.NotNil(t, pooledAttempt.account)
 	require.NotNil(t, applyCommandPoolAttempt(c, pooledAttempt))
 	require.Equal(t, "Bearer user_stale01", sharedPoolAuthorization(t, c, pooled))
 
-	fallbackAttempt, err := resolveCommandPoolAttempt(fallback)
+	fallbackAttempt, err := resolveCommandPoolAttempt(nil, nil, fallback)
 	require.NoError(t, err)
 	assert.Nil(t, fallbackAttempt.account)
 	assert.False(t, fallbackAttempt.pooled, "a 62 channel without imported accounts stays single-key")
@@ -198,11 +198,11 @@ func TestRelayAttemptClearsStaleCommandPoolAccountKeyOnPoolFallback(t *testing.T
 
 	c := newSharedPoolControllerContext(t)
 
-	pooledAttempt, err := resolveCommandPoolAttempt(pooled)
+	pooledAttempt, err := resolveCommandPoolAttempt(nil, nil, pooled)
 	require.NoError(t, err)
 	require.NotNil(t, applyCommandPoolAttempt(c, pooledAttempt))
 
-	fallbackAttempt, err := resolveCommandPoolAttempt(exhausted)
+	fallbackAttempt, err := resolveCommandPoolAttempt(nil, nil, exhausted)
 	require.NoError(t, err)
 	assert.Nil(t, fallbackAttempt.account)
 	assert.True(t, fallbackAttempt.pooled)
@@ -232,7 +232,7 @@ func TestRelayAttemptAppliesAndResetsCommandPoolAccountProxy(t *testing.T) {
 	c := newSharedPoolControllerContext(t)
 	common.SetContextKey(c, constant.ContextKeyChannelSetting, relaydto.ChannelSettings{Proxy: "socks5://10.0.0.1:1080"})
 
-	first, err := resolveCommandPoolAttempt(channel)
+	first, err := resolveCommandPoolAttempt(nil, nil, channel)
 	require.NoError(t, err)
 	require.NotNil(t, first.account)
 	applyCommandPoolAttempt(c, first)
@@ -240,7 +240,7 @@ func TestRelayAttemptAppliesAndResetsCommandPoolAccountProxy(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "socks5://10.0.0.2:1080", ctxSetting.Proxy)
 
-	second, err := resolveCommandPoolAttempt(channel)
+	second, err := resolveCommandPoolAttempt(nil, nil, channel)
 	require.NoError(t, err)
 	require.NotNil(t, second.account)
 	applyCommandPoolAttempt(c, second)

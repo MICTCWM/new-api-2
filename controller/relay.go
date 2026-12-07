@@ -437,7 +437,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		// Command Go (63) always resolves its key from the shared account pool.
 		// Command (62) joins pool mode only once accounts have been imported, so a
 		// plain single-key 62 channel keeps its historical behaviour untouched.
-		poolAttempt, poolErr := resolveCommandPoolAttempt(channel)
+		poolAttempt, poolErr := resolveCommandPoolAttempt(c, relayInfo, channel)
 		if poolErr != nil {
 			if concurrencyReserved {
 				releaseOpencodeConcurrency(c, channel.Type, channel.Id)
@@ -466,6 +466,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			continue
 		}
 		commandGoAccount = applyCommandPoolAttempt(c, poolAttempt)
+		if commandGoAccount != nil {
+			// 会话绑定到具体号池账号；换账号时记一次账号级迁移。
+			service.NoteCommandPoolAccountSelection(c, relayInfo, channel.Id, commandGoAccount.id)
+		}
 		addUsedChannel(c, channel.Id)
 		service.SetConnectionChannel(relayInfo.RequestId, channel.Id)
 		if billingErr := service.PrepareTieredBillingForSelectedGroup(c, relayInfo); billingErr != nil {

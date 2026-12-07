@@ -338,7 +338,12 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
             (sessionAffinity?.cache_hit === true ? 'affinity' : 'create')
           const sessionBadge =
             sessionAffinity?.affinitized && sessionAffinity.session_id
-              ? getSessionAffinityBadge(sessionKind, t)
+              ? getSessionAffinityBadge(
+                  sessionKind,
+                  t,
+                  sessionAffinity.from_account_id,
+                  sessionAffinity.to_account_id ?? sessionAffinity.account_id
+                )
               : null
           const rawUseChannel = other?.admin_info?.use_channel ?? []
           const useChannel = Array.isArray(rawUseChannel)
@@ -790,7 +795,12 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
   return columns
 }
 
-function getSessionAffinityBadge(kind: string, t: (key: string) => string) {
+function getSessionAffinityBadge(
+  kind: string,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+  fromAccountId?: number,
+  toAccountId?: number
+) {
   if (kind === 'create') {
     return {
       title: t('Created session'),
@@ -800,8 +810,18 @@ function getSessionAffinityBadge(kind: string, t: (key: string) => string) {
     }
   }
   if (kind === 'move') {
+    // 同一渠道内换号池账号时，标题必须说明是账号迁移，不能与渠道迁移混淆。
+    const accountMove =
+      fromAccountId != null &&
+      toAccountId != null &&
+      fromAccountId !== toAccountId
     return {
-      title: t('Moved session'),
+      title: accountMove
+        ? t('Moved session from account {{from}} to {{to}}', {
+            from: fromAccountId,
+            to: toAccountId,
+          })
+        : t('Moved session'),
       chipClass: 'bg-amber-500/10',
       iconClass: 'text-amber-600 dark:text-amber-400',
       icon: ArrowLeftRight,

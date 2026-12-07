@@ -386,3 +386,47 @@ func TestResolveOpencodeSession_WithoutSplitDifferentChannelsStillDiffer(t *test
 	sessionB := assertOpencodeSessionNonEmpty(t, ResolveOpencodeSession(c, infoB))
 	require.NotEqual(t, sessionA, sessionB, "without a split, a different channel must mint a new session")
 }
+
+func TestNoteCommandPoolAccountSelection_BindsAccountThenMigrates(t *testing.T) {
+	const channelID = 62001
+	body := fmt.Sprintf(`{"prompt_cache_key":"conv-account-bind-%d"}`, channelID)
+	c := newOpencodeSessionTestContext(t, body, "", "")
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channelID}}
+
+	require.Equal(t, uint(0), PreferredCommandPoolAccount(c, info, channelID), "未绑定前不应返回偏好账号")
+	require.False(t, NoteCommandPoolAccountSelection(c, info, channelID, 7), "首次绑定账号不是迁移")
+
+	bound := PreferredCommandPoolAccount(c, info, channelID)
+	require.Equal(t, uint(7), bound, "绑定后必须优先复用同一账号")
+	first, ok := c.Get(ginKeyOpencodeSessionAffinity)
+	require.True(t, ok)
+	firstMap := first.(map[string]interface{})
+	require.Equal(t, uint(7), firstMap["account_id"])
+	require.NotContains(t, firstMap, "from_account_id")
+	sessionID, _ := firstMap["session_id"].(string)
+	require.NotEmpty(t, sessionID)
+
+	require.False(t, NoteCommandPoolAccountSelection(c, info, channelID, 7), "同账号复用不应记迁移")
+	again, _ := c.Get(ginKeyOpencodeSessionAffinity)
+	againMap := again.(map[string]interface{})
+	require.Equal(t, sessionID, againMap["session_id"], "同账号必须保持同一个 session")
+
+	require.True(t, NoteCommandPoolAccountSelection(c, info, channelID, 8), "换账号必须记一次账号级迁移")
+	require.Equal(t, uint(8), PreferredCommandPoolAccount(c, info, channelID), "迁移后偏好账号应更新")
+	moved, _ := c.Get(ginKeyOpencodeSessionAffinity)
+	movedMap := moved.(map[string]interface{})
+	require.Equal(t, "move", movedMap["kind"])
+	require.Equal(t, uint(7), movedMap["from_account_id"])
+	require.Equal(t, uint(8), movedMap["to_account_id"])
+	require.NotEqual(t, sessionID, movedMap["session_id"], "换账号必须重建上游 session，避免跨账号复用")
+}
+
+func TestPreferredCommandPoolAccount_IgnoresBindingFromOtherChannel(t *testing.T) {
+	const channelID = 62002
+	body := fmt.Sprintf(`{"prompt_cache_key":"conv-account-channel-%d"}`, channelID)
+	c := newOpencodeSessionTestContext(t, body, "", "")
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channelID}}
+
+	require.False(t, NoteCommandPoolAccountSelection(c, info, channelID, 11))
+	require.Equal(t, uint(0), PreferredCommandPoolAccount(c, info, 62003), "绑定属于别的渠道时不得串用账号")
+}

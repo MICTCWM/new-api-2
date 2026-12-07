@@ -246,12 +246,34 @@ var commandGoNow = time.Now
 // 可用账号：status=active 且（quota_available=true 或尚未刷新过的新账号）。
 // 无可用账号时返回 (nil, nil)。
 func SelectCommandGoAccount(channelID int) (*CommandGoAccount, error) {
+	return selectCommandGoAccount(channelID, 0)
+}
+
+// SelectCommandGoAccountPreferred 优先选择会话已绑定的账号，使同一对话尽量落在
+// 同一个上游账号；该账号不可用（禁用/无额度/已删除）时回退到最久未用轮换。
+func SelectCommandGoAccountPreferred(channelID int, preferredAccountID uint) (*CommandGoAccount, error) {
+	return selectCommandGoAccount(channelID, preferredAccountID)
+}
+
+func selectCommandGoAccount(channelID int, preferredAccountID uint) (*CommandGoAccount, error) {
 	var selected *CommandGoAccount
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var account CommandGoAccount
-		err := lockForUpdate(tx).
-			Where("channel_id = ? AND status = ? AND (quota_available = ? OR last_refreshed_at = 0)",
-				channelID, CommandGoAccountStatusActive, true).
+		query := func() *gorm.DB {
+			return lockForUpdate(tx).
+				Where("channel_id = ? AND status = ? AND (quota_available = ? OR last_refreshed_at = 0)",
+					channelID, CommandGoAccountStatusActive, true)
+		}
+		if preferredAccountID > 0 {
+			err := query().Where("id = ?", preferredAccountID).First(&account).Error
+			if err != nil && err != gorm.ErrRecordNotFound {
+				return err
+			}
+			if err == nil {
+				return touchCommandGoAccount(tx, &account, &selected)
+			}
+		}
+		err := query().
 			Order("last_used_at ASC").Order("id ASC").First(&account).Error
 		if err == gorm.ErrRecordNotFound {
 			return nil
@@ -259,26 +281,30 @@ func SelectCommandGoAccount(channelID int) (*CommandGoAccount, error) {
 		if err != nil {
 			return err
 		}
-		// Make the cursor strictly increasing even under same-second
-		// concurrency, so N selections rotate evenly instead of always
-		// picking the smallest id.
-		next := commandGoNow().Unix()
-		if account.LastUsedAt >= next {
-			next = account.LastUsedAt + 1
-		}
-		if err := tx.Model(&CommandGoAccount{}).
-			Where("id = ?", account.Id).
-			Update("last_used_at", next).Error; err != nil {
-			return err
-		}
-		account.LastUsedAt = next
-		selected = &account
-		return nil
+		return touchCommandGoAccount(tx, &account, &selected)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return selected, nil
+}
+
+// touchCommandGoAccount 推进轮换游标并占用选中的账号。
+func touchCommandGoAccount(tx *gorm.DB, account *CommandGoAccount, selected **CommandGoAccount) error {
+	// Make the cursor strictly increasing even under same-second concurrency,
+	// so N selections rotate evenly instead of always picking the smallest id.
+	next := commandGoNow().Unix()
+	if account.LastUsedAt >= next {
+		next = account.LastUsedAt + 1
+	}
+	if err := tx.Model(&CommandGoAccount{}).
+		Where("id = ?", account.Id).
+		Update("last_used_at", next).Error; err != nil {
+		return err
+	}
+	account.LastUsedAt = next
+	*selected = account
+	return nil
 }
 
 // FirstUsableCommandGoAccount selects the first usable account for a channel

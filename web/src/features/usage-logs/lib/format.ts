@@ -500,6 +500,24 @@ export function renderAuditContent(
 ): string | null {
   const op = other?.op
   if (!op?.action) return null
+  if (op.action === 'opencode.session.move') {
+    const params = { ...(op.params ?? {}), ...extraParams }
+    const fromAccount = params.from_account_id
+    const toAccount = params.to_account_id
+    if (
+      fromAccount != null &&
+      toAccount != null &&
+      String(fromAccount) !== String(toAccount) &&
+      params.from_channel_id != null &&
+      params.to_channel_id != null &&
+      String(params.from_channel_id) === String(params.to_channel_id)
+    ) {
+      return t('Moved session from account {{from}} to {{to}}', {
+        from: fromAccount,
+        to: toAccount,
+      })
+    }
+  }
   const template = AUDIT_TEMPLATES[op.action]
   if (!template) return null
   return t(template, { ...(op.params ?? {}), ...extraParams })

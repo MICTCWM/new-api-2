@@ -101,10 +101,13 @@ type OpencodeSessionLogParams struct {
 	ChannelID       int
 	FromChannelID   int
 	ToChannelID     int
-	ModelName       string
-	Group           string
-	Result          string
-	WaitSeconds     int
+	// FromAccountID / ToAccountID 记录聚合渠道内的号池账号迁移；0 表示未涉及。
+	FromAccountID uint
+	ToAccountID   uint
+	ModelName     string
+	Group         string
+	Result        string
+	WaitSeconds   int
 }
 
 // RecordOpencodeSessionLog stores session lifecycle events in the common log
@@ -132,6 +135,14 @@ func RecordOpencodeSessionLog(params OpencodeSessionLogParams) {
 	if params.ToChannelID > 0 {
 		adminInfo["to_channel_id"] = params.ToChannelID
 		opParams["to_channel_id"] = params.ToChannelID
+	}
+	if params.FromAccountID > 0 {
+		adminInfo["from_account_id"] = params.FromAccountID
+		opParams["from_account_id"] = params.FromAccountID
+	}
+	if params.ToAccountID > 0 {
+		adminInfo["to_account_id"] = params.ToAccountID
+		opParams["to_account_id"] = params.ToAccountID
 	}
 	if params.Result != "" {
 		adminInfo["result"] = params.Result

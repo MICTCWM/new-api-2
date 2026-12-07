@@ -530,6 +530,8 @@ function SessionLifecycleSection(props: {
   const conversationKey = sessionField(props.other, 'conversation_key')
   const fromChannelId = sessionField(props.other, 'from_channel_id')
   const toChannelId = sessionField(props.other, 'to_channel_id')
+  const fromAccountId = sessionField(props.other, 'from_account_id')
+  const toAccountId = sessionField(props.other, 'to_account_id')
   const waitSeconds = sessionField(props.other, 'wait_seconds')
   const queueResult = sessionField(props.other, 'result')
   const queueResultLabel =
@@ -610,6 +612,20 @@ function SessionLifecycleSection(props: {
         <DetailRow
           label={props.t('To Channel')}
           value={String(toChannelId)}
+          mono
+        />
+      )}
+      {props.isAdmin && fromAccountId != null && (
+        <DetailRow
+          label={props.t('From Account')}
+          value={String(fromAccountId)}
+          mono
+        />
+      )}
+      {props.isAdmin && toAccountId != null && (
+        <DetailRow
+          label={props.t('To Account')}
+          value={String(toAccountId)}
           mono
         />
       )}

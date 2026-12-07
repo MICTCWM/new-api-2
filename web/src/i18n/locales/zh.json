@@ -2289,7 +2289,7 @@
     "footer.columns.related.links.oneApi": "One API",
     "footer.columns.related.title": "相关项目",
     "footer.defaultCopyright": "版权所有。",
-    "footer.new\u0061pi.projectAttributionSuffix": "版权所有，由项目贡献者设计与开发。",
+    "footer.newapi.projectAttributionSuffix": "版权所有，由项目贡献者设计与开发。",
     "For channels added after May 10, 2025, no need to remove \".\" from model names during deployment": "对于 2025 年 5 月 10 日之后添加的渠道，在部署时无需从模型名称中移除 \".\"",
     "For private deployments, format: https://fastgpt.run/api/openapi": "对于私有部署，格式为：https://fastgpt.run/api/openapi",
     "For security, existing access tokens cannot be displayed. Regenerate only when you need a new token.": "出于安全考虑，现有访问令牌无法再次显示。仅在需要新令牌时重新生成。",
@@ -5780,6 +5780,10 @@
     "Fake non-stream": "假飞流（上游流式）",
     "Client receives one non-stream JSON response; the gateway calls upstream with stream=true and aggregates the SSE. Billing fields stay unchanged.": "客户端收到一个非流式 JSON 响应；网关以流式请求上游并聚合完整 SSE。计费字段保持不变。",
     "Fallback Retry": "兜底重试",
-    "When this channel is used as a fallback and the request fails, retry on this channel according to Channel Retry before moving to the next fallback.": "当该渠道作为兜底渠道且请求失败时，先按“渠道重试”次数在当前渠道重试，再切换到下一个兜底渠道。"
+    "When this channel is used as a fallback and the request fails, retry on this channel according to Channel Retry before moving to the next fallback.": "当该渠道作为兜底渠道且请求失败时，先按“渠道重试”次数在当前渠道重试，再切换到下一个兜底渠道。",
+    "Moved session from account {{from}} to {{to}}": "已将会话从账号 {{from}} 迁移到 {{to}}",
+    "Account {{from}} → {{to}}": "账号 {{from}} → {{to}}",
+    "From Account": "原账号",
+    "To Account": "目标账号"
   }
 }

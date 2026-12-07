@@ -63,6 +63,26 @@ describe('opencode session usage log rendering', () => {
     expect(rendered).toBe('Moved session from channel 3 to 8')
   })
 
+  test('localizes an account-level move without calling it a channel move', () => {
+    const rendered = renderAuditContent(
+      {
+        op: {
+          action: 'opencode.session.move',
+          params: {
+            session_id: 'account-moved-session',
+            from_channel_id: 9,
+            to_channel_id: 9,
+            from_account_id: 17,
+            to_account_id: 23,
+          },
+        },
+      },
+      interpolate
+    )
+
+    expect(rendered).toBe('Moved session from account 17 to 23')
+  })
+
   test('localizes a queue event with timeout_hard_fallback', () => {
     const rendered = renderAuditContent(
       {

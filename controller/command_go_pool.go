@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/commandgo"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -449,11 +450,13 @@ type commandPoolAttempt struct {
 // falls back to its own channel key when every account is currently unusable, so
 // a legacy single-key channel keeps working unchanged. A pooled 62 channel with
 // no key of its own has nothing to fall back on and is reported as pool-empty.
-func resolveCommandPoolAttempt(channel *model.Channel) (commandPoolAttempt, error) {
+func resolveCommandPoolAttempt(c *gin.Context, info *relaycommon.RelayInfo, channel *model.Channel) (commandPoolAttempt, error) {
 	if channel == nil || !model.ChannelUsesCommandAccountPool(channel) {
 		return commandPoolAttempt{}, nil
 	}
-	poolAccount, err := service.SelectCommandGoAccount(channel.Id)
+	// 同一会话优先复用绑定账号；账号不可用/未绑定时按最久未用轮换。
+	preferred := service.PreferredCommandPoolAccount(c, info, channel.Id)
+	poolAccount, err := service.SelectCommandGoAccountPreferred(channel.Id, preferred)
 	if err != nil {
 		return commandPoolAttempt{pooled: true}, err
 	}

@@ -157,10 +157,29 @@ export function useSessionLogsColumns(): ColumnDef<UsageLog>[] {
         const other = parseLogOther(log.other)
         const fromChannelId = readSessionField(other, 'from_channel_id')
         const toChannelId = readSessionField(other, 'to_channel_id')
+        const fromAccountId = readSessionField(other, 'from_account_id')
+        const toAccountId = readSessionField(other, 'to_account_id')
         const channelId =
           readSessionField(other, 'channel_id') ||
           (log.channel > 0 ? log.channel : undefined)
 
+        if (fromAccountId != null && toAccountId != null) {
+          return (
+            <div className='flex max-w-[160px] flex-col gap-0.5 font-mono text-xs tabular-nums'>
+              {fromChannelId != null && toChannelId != null && (
+                <span className='text-muted-foreground'>
+                  {fromChannelId} → {toChannelId}
+                </span>
+              )}
+              <span>
+                {t('Account {{from}} → {{to}}', {
+                  from: fromAccountId,
+                  to: toAccountId,
+                })}
+              </span>
+            </div>
+          )
+        }
         if (fromChannelId != null && toChannelId != null) {
           return (
             <span className='font-mono text-xs tabular-nums'>

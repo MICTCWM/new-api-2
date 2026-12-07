@@ -54,7 +54,11 @@ const (
 )
 
 type opencodeSessionBinding struct {
-	ChannelID int    `json:"channel_id"`
+	ChannelID int `json:"channel_id"`
+	// AccountID 是 Command / Command Go 聚合渠道下本次会话绑定的号池账号；
+	// 其它渠道为 0。把账号纳入绑定后，同一对话优先复用同一账号，换账号时
+	// 视为账号级会话迁移。
+	AccountID uint   `json:"account_id,omitempty"`
 	Session   string `json:"session"`
 }
 
@@ -223,6 +227,141 @@ func ResolveOpencodeSession(c *gin.Context, info *relaycommon.RelayInfo) string 
 	}
 	markOpencodeSessionAffinity(c, channelID, session, false, event)
 	return session
+}
+
+// PreferredCommandPoolAccount 返回当前会话绑定的号池账号，供账号选择优先复用。
+// 绑定不属于当前渠道或尚未绑定账号时返回 0，回退到最久未用轮换。
+func PreferredCommandPoolAccount(c *gin.Context, info *relaycommon.RelayInfo, channelID int) uint {
+	if c == nil || channelID <= 0 {
+		return 0
+	}
+	modelName := ""
+	if info != nil {
+		modelName = info.GetUpstreamModelName()
+	}
+	conversationKey := resolveOpencodeConversationKey(c, info, modelName)
+	if conversationKey == "" {
+		return 0
+	}
+	binding, found, err := getOpencodeSessionBinding(opencodeSessionKey(conversationKey))
+	if err != nil || !found || binding.ChannelID != channelID {
+		return 0
+	}
+	return binding.AccountID
+}
+
+// NoteCommandPoolAccountSelection 把本次选中的号池账号写入会话绑定。首次绑定
+// 只补账号；账号变化时生成新的 session ID 并记一次 move（渠道不变，账号迁移）。
+// 返回是否发生了账号级迁移。
+func NoteCommandPoolAccountSelection(c *gin.Context, info *relaycommon.RelayInfo, channelID int, accountID uint) bool {
+	if c == nil || channelID <= 0 || accountID == 0 {
+		return false
+	}
+	modelName := ""
+	if info != nil {
+		modelName = info.GetUpstreamModelName()
+	}
+	conversationKey := resolveOpencodeConversationKey(c, info, modelName)
+	if conversationKey == "" {
+		return false
+	}
+	key := opencodeSessionKey(conversationKey)
+	binding, found, err := getOpencodeSessionBinding(key)
+	if err != nil {
+		common.SysError(fmt.Sprintf("opencode session cache get failed: key=%s, err=%v", key, err))
+		return false
+	}
+	now := time.Now().Unix()
+	if !found {
+		binding = opencodeSessionBinding{ChannelID: channelID, AccountID: accountID, Session: newOpencodeSessionID()}
+		if setErr := setOpencodeSessionBinding(key, binding); setErr != nil {
+			common.SysError(fmt.Sprintf("opencode session cache set failed: key=%s, err=%v", key, setErr))
+			return false
+		}
+		_, _ = touchOpencodeActiveSession(channelID, key, now)
+		markOpencodeSessionAffinity(c, channelID, binding.Session, false, opencodeSessionEventCreate)
+		attachCommandPoolAccountInfo(c, 0, accountID)
+		model.RecordOpencodeSessionLog(model.OpencodeSessionLogParams{
+			UserID:          common.GetContextKeyInt(c, constant.ContextKeyUserId),
+			Event:           opencodeSessionEventCreate,
+			SessionID:       binding.Session,
+			ConversationKey: conversationKey,
+			ChannelID:       channelID,
+			ToAccountID:     accountID,
+			ModelName:       modelName,
+			Group:           common.GetContextKeyString(c, constant.ContextKeyUsingGroup),
+		})
+		return false
+	}
+	// 绑定属于别的渠道：本次换渠道由渠道选择层负责，不在账号层改写。
+	if binding.ChannelID != channelID {
+		return false
+	}
+	if binding.AccountID == accountID {
+		if setErr := setOpencodeSessionBinding(key, binding); setErr != nil {
+			common.SysError(fmt.Sprintf("opencode session cache set failed: key=%s, err=%v", key, setErr))
+		}
+		_, _ = touchOpencodeActiveSession(channelID, key, now)
+		attachCommandPoolAccountInfo(c, 0, accountID)
+		return false
+	}
+	fromAccountID := binding.AccountID
+	if fromAccountID == 0 {
+		// 渠道级绑定已存在但还没选过账号：只补账号，不算迁移。
+		binding.AccountID = accountID
+		if setErr := setOpencodeSessionBinding(key, binding); setErr != nil {
+			common.SysError(fmt.Sprintf("opencode session cache set failed: key=%s, err=%v", key, setErr))
+			return false
+		}
+		_, _ = touchOpencodeActiveSession(channelID, key, now)
+		attachCommandPoolAccountInfo(c, 0, accountID)
+		return false
+	}
+	// 账号变化：旧账号的上游 session 不能带到新账号，重建 session ID。
+	binding.AccountID = accountID
+	binding.Session = newOpencodeSessionID()
+	if setErr := setOpencodeSessionBinding(key, binding); setErr != nil {
+		common.SysError(fmt.Sprintf("opencode session cache set failed: key=%s, err=%v", key, setErr))
+		return false
+	}
+	_, _ = touchOpencodeActiveSession(channelID, key, now)
+	markOpencodeSessionAffinity(c, channelID, binding.Session, false, opencodeSessionEventMove)
+	attachCommandPoolAccountInfo(c, fromAccountID, accountID)
+	model.RecordOpencodeSessionLog(model.OpencodeSessionLogParams{
+		UserID:          common.GetContextKeyInt(c, constant.ContextKeyUserId),
+		Event:           opencodeSessionEventMove,
+		SessionID:       binding.Session,
+		ConversationKey: conversationKey,
+		ChannelID:       channelID,
+		FromChannelID:   channelID,
+		ToChannelID:     channelID,
+		FromAccountID:   fromAccountID,
+		ToAccountID:     accountID,
+		ModelName:       modelName,
+		Group:           common.GetContextKeyString(c, constant.ContextKeyUsingGroup),
+	})
+	return true
+}
+
+// attachCommandPoolAccountInfo 在现有会话亲和信息上补充账号 ID；from 为 0 表示
+// 不是迁移。没有亲和信息（非 code provider 请求）时不凭空创建。
+func attachCommandPoolAccountInfo(c *gin.Context, fromAccountID, toAccountID uint) {
+	raw, ok := c.Get(ginKeyOpencodeSessionAffinity)
+	if !ok {
+		return
+	}
+	info, ok := raw.(map[string]interface{})
+	if !ok || info == nil {
+		return
+	}
+	if toAccountID > 0 {
+		info["account_id"] = toAccountID
+	}
+	if fromAccountID > 0 {
+		info["from_account_id"] = fromAccountID
+		info["to_account_id"] = toAccountID
+	}
+	c.Set(ginKeyOpencodeSessionAffinity, info)
 }
 
 // InvalidateOpencodeSessionBinding 作废当前会话在失败渠道上的绑定。

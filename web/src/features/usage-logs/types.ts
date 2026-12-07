@@ -101,6 +101,11 @@ export interface OpencodeSessionAffinityInfo {
   /** 显式标识：create（新建会话）/ affinity（命中会话）/ move / invalidate */
   kind?: 'create' | 'affinity' | 'move' | 'invalidate' | string
   event?: string
+  /** Command / Command Go 聚合渠道内当前绑定的号池账号。 */
+  account_id?: number
+  /** 账号级迁移的原账号；与 channel_id 相同时表示渠道未变、只换了账号。 */
+  from_account_id?: number
+  to_account_id?: number
 }
 
 export interface ChannelRetryFailure {
@@ -168,6 +173,8 @@ export interface LogOtherData {
     channel_id?: number
     from_channel_id?: number
     to_channel_id?: number
+    from_account_id?: number
+    to_account_id?: number
     result?: string
     wait_seconds?: number
     model?: string
