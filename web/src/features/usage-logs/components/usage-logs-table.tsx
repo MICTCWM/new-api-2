@@ -27,7 +27,7 @@ import {
   DataTableRow,
   useDataTable,
 } from '@/components/data-table'
-import { useMediaQuery } from '@/hooks'
+import { useMediaQuery, type MobileUiMode } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { cn } from '@/lib/utils'
 
@@ -44,6 +44,7 @@ import { CommonLogsFilterBar } from './common-logs-filter-bar'
 import { SessionLogsFilterBar } from './session-logs-filter-bar'
 import { TaskLogsFilterBar } from './task-logs-filter-bar'
 import { UsageLogsMobileList } from './usage-logs-mobile-card'
+import { UsageLogsMobileComfortList } from './usage-logs-mobile-comfort'
 import { useLogsViewScope } from './usage-logs-provider'
 
 const route = getRouteApi('/_authenticated/usage-logs/$section')
@@ -79,9 +80,13 @@ function deserializeLogTypeFilter(value: unknown): unknown[] {
 
 interface UsageLogsTableProps {
   logCategory: LogCategory
+  mobileMode?: MobileUiMode
 }
 
-export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
+export function UsageLogsTable({
+  logCategory,
+  mobileMode = 'comfort',
+}: UsageLogsTableProps) {
   const { t } = useTranslation()
   const { isAdminView } = useLogsViewScope()
   const isSession = logCategory === 'session'
@@ -212,11 +217,25 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
         '[&_[data-slot=table]]:text-[13px] [&_[data-slot=table]_td]:text-[13px] [&_[data-slot=table]_td_*]:text-[13px] [&_[data-slot=table]_th]:text-[13px] [&_[data-slot=table]_th_*]:text-[13px]'
       )}
       mobile={
-        <UsageLogsMobileList
-          table={table}
-          isLoading={isLoadingData}
-          logCategory={logCategory}
-        />
+        mobileMode === 'comfort' && (isCommon || isSession) ? (
+          <UsageLogsMobileComfortList
+            table={table}
+            isLoading={isLoadingData}
+            logCategory={logCategory}
+            emptyTitle={t('No Logs Found')}
+            emptyDescription={t(
+              isSession
+                ? 'No session ID logs available. Lifecycle events will appear here when OpenCode or Command sessions are assigned.'
+                : 'No usage logs available. Logs will appear here once API calls are made.'
+            )}
+          />
+        ) : (
+          <UsageLogsMobileList
+            table={table}
+            isLoading={isLoadingData}
+            logCategory={logCategory}
+          />
+        )
       }
       toolbar={toolbar}
       renderRow={(row) => {

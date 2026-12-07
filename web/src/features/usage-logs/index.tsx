@@ -22,8 +22,10 @@ import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 import type { NavGroup } from '@/components/layout/types'
+import { MobileUiModeSwitch } from '@/components/mobile-ui-mode-switch'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { CacheStatsDialog } from '@/features/system-settings/general/channel-affinity/cache-stats-dialog'
+import { useMediaQuery, useMobileUiMode } from '@/hooks'
 import { useSidebarConfig } from '@/hooks/use-sidebar-config'
 
 import { ConnectionLogsPanel } from './components/connection-logs-panel'
@@ -79,6 +81,10 @@ function UsageLogsContent() {
     setAffinityDialogOpen,
   } = useUsageLogsContext()
   const { canManageScope, viewScope, setViewScope } = useLogsViewScope()
+  const isMobile = useMediaQuery('(max-width: 640px)')
+  const supportsMobileComfort =
+    activeCategory === 'common' || activeCategory === 'session'
+  const [mobileMode, setMobileMode] = useMobileUiMode('usage-logs')
   const tabNavGroups = useMemo<NavGroup[]>(
     () => [
       {
@@ -135,16 +141,23 @@ function UsageLogsContent() {
         <SectionPageLayout.Title>
           {t(pageMeta.titleKey)}
         </SectionPageLayout.Title>
-        {canManageScope &&
-          activeCategory !== 'session' &&
+        {(canManageScope || (isMobile && supportsMobileComfort)) &&
           activeCategory !== 'connection' && (
             <SectionPageLayout.Actions>
-              <Tabs value={viewScope} onValueChange={handleViewScopeChange}>
-                <TabsList>
-                  <TabsTrigger value='all'>{t('All')}</TabsTrigger>
-                  <TabsTrigger value='self'>{t('Only Mine')}</TabsTrigger>
-                </TabsList>
-              </Tabs>
+              {isMobile && supportsMobileComfort && (
+                <MobileUiModeSwitch
+                  value={mobileMode}
+                  onChange={setMobileMode}
+                />
+              )}
+              {canManageScope && activeCategory !== 'session' && (
+                <Tabs value={viewScope} onValueChange={handleViewScopeChange}>
+                  <TabsList>
+                    <TabsTrigger value='all'>{t('All')}</TabsTrigger>
+                    <TabsTrigger value='self'>{t('Only Mine')}</TabsTrigger>
+                  </TabsList>
+                </Tabs>
+              )}
             </SectionPageLayout.Actions>
           )}
         <SectionPageLayout.Content>
@@ -164,7 +177,10 @@ function UsageLogsContent() {
               {activeCategory === 'connection' ? (
                 <ConnectionLogsPanel />
               ) : (
-                <UsageLogsTable logCategory={activeCategory} />
+                <UsageLogsTable
+                  logCategory={activeCategory}
+                  mobileMode={supportsMobileComfort ? mobileMode : 'classic'}
+                />
               )}
             </div>
           </div>

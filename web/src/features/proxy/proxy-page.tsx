@@ -25,9 +25,11 @@ import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StaticDataTable } from '@/components/data-table'
 import { SectionPageLayout } from '@/components/layout'
+import { MobileUiModeSwitch } from '@/components/mobile-ui-mode-switch'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Empty, EmptyDescription, EmptyTitle } from '@/components/ui/empty'
+import { useMediaQuery, useMobileUiMode } from '@/hooks'
 
 import {
   clearProxySubscription,
@@ -38,6 +40,7 @@ import {
   saveProxySubscription,
   updateProxyRule,
 } from './api'
+import { ProxyMobileView } from './components/proxy-mobile-view'
 import { ProxyNodeList } from './components/proxy-node-list'
 import { ProxySubscriptionCard } from './components/proxy-subscription-card'
 import { RuleMutateDrawer } from './components/rule-mutate-drawer'
@@ -52,6 +55,8 @@ import type { CreateProxyRuleParams, ProxyRule } from './types'
 export function ProxyPage() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
+  const isMobile = useMediaQuery('(max-width: 640px)')
+  const [mobileMode, setMobileMode] = useMobileUiMode('proxy')
 
   const [draftUrl, setDraftUrl] = useState('')
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -177,64 +182,99 @@ export function ProxyPage() {
     },
   })
 
+  const renderContent = () => {
+    if (statusQuery.isError) {
+      return (
+        <Empty>
+          <EmptyTitle>{t('Failed to load proxy status')}</EmptyTitle>
+          <EmptyDescription>
+            {t('Refresh the list and try again.')}
+          </EmptyDescription>
+          <Button
+            type='button'
+            variant='outline'
+            size='sm'
+            onClick={() => statusQuery.refetch()}
+          >
+            <RefreshCw className='mr-1 h-3 w-3' />
+            {t('Retry')}
+          </Button>
+        </Empty>
+      )
+    }
+
+    if (isMobile && mobileMode === 'comfort') {
+      return (
+        <ProxyMobileView
+          configured={subscriptionConfigured}
+          subscriptionUrl={statusData?.subscription_url ?? ''}
+          fetchedAt={statusData?.subscription_fetched_at ?? 0}
+          draftUrl={draftUrl}
+          onDraftUrlChange={setDraftUrl}
+          savePending={saveMutation.isPending}
+          refreshPending={refreshMutation.isPending}
+          clearPending={clearMutation.isPending}
+          onSave={() => saveMutation.mutate()}
+          onRefresh={() => refreshMutation.mutate()}
+          onClear={() => setClearOpen(true)}
+          nodes={nodes}
+          rules={rules}
+          loading={statusQuery.isLoading}
+          onEdit={(rule) => {
+            setEditTarget(rule)
+            setDrawerOpen(true)
+          }}
+          onDelete={setDeleteTarget}
+        />
+      )
+    }
+
+    return (
+      <div className='grid gap-4'>
+        <ProxySubscriptionCard
+          configured={subscriptionConfigured}
+          subscriptionUrl={statusData?.subscription_url ?? ''}
+          fetchedAt={statusData?.subscription_fetched_at ?? 0}
+          draftUrl={draftUrl}
+          onDraftUrlChange={setDraftUrl}
+          savePending={saveMutation.isPending}
+          refreshPending={refreshMutation.isPending}
+          clearPending={clearMutation.isPending}
+          onSave={() => saveMutation.mutate()}
+          onRefresh={() => refreshMutation.mutate()}
+          onClear={() => setClearOpen(true)}
+        />
+
+        <div className='grid grid-cols-1 gap-4 lg:grid-cols-2'>
+          <ProxyNodeList nodes={nodes} loading={statusQuery.isLoading} />
+          <RuleTable
+            rules={rules}
+            loading={statusQuery.isLoading}
+            onEdit={(rule) => {
+              setEditTarget(rule)
+              setDrawerOpen(true)
+            }}
+            onDelete={setDeleteTarget}
+          />
+        </div>
+      </div>
+    )
+  }
+
   return (
     <>
       <SectionPageLayout>
         <SectionPageLayout.Title>{t('Proxy')}</SectionPageLayout.Title>
         <SectionPageLayout.Actions>
+          {isMobile && (
+            <MobileUiModeSwitch value={mobileMode} onChange={setMobileMode} />
+          )}
           <Button size='sm' onClick={() => setDrawerOpen(true)}>
             <Plus className='mr-1 h-3 w-3' />
             {t('New Rule')}
           </Button>
         </SectionPageLayout.Actions>
-        <SectionPageLayout.Content>
-          {statusQuery.isError ? (
-            <Empty>
-              <EmptyTitle>{t('Failed to load proxy status')}</EmptyTitle>
-              <EmptyDescription>
-                {t('Refresh the list and try again.')}
-              </EmptyDescription>
-              <Button
-                type='button'
-                variant='outline'
-                size='sm'
-                onClick={() => statusQuery.refetch()}
-              >
-                <RefreshCw className='mr-1 h-3 w-3' />
-                {t('Retry')}
-              </Button>
-            </Empty>
-          ) : (
-            <div className='grid gap-4'>
-              <ProxySubscriptionCard
-                configured={subscriptionConfigured}
-                subscriptionUrl={statusData?.subscription_url ?? ''}
-                fetchedAt={statusData?.subscription_fetched_at ?? 0}
-                draftUrl={draftUrl}
-                onDraftUrlChange={setDraftUrl}
-                savePending={saveMutation.isPending}
-                refreshPending={refreshMutation.isPending}
-                clearPending={clearMutation.isPending}
-                onSave={() => saveMutation.mutate()}
-                onRefresh={() => refreshMutation.mutate()}
-                onClear={() => setClearOpen(true)}
-              />
-
-              <div className='grid grid-cols-1 gap-4 lg:grid-cols-2'>
-                <ProxyNodeList nodes={nodes} loading={statusQuery.isLoading} />
-                <RuleTable
-                  rules={rules}
-                  loading={statusQuery.isLoading}
-                  onEdit={(rule) => {
-                    setEditTarget(rule)
-                    setDrawerOpen(true)
-                  }}
-                  onDelete={setDeleteTarget}
-                />
-              </div>
-            </div>
-          )}
-        </SectionPageLayout.Content>
+        <SectionPageLayout.Content>{renderContent()}</SectionPageLayout.Content>
       </SectionPageLayout>
 
       <RuleMutateDrawer

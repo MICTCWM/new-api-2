@@ -5778,6 +5778,17 @@
     "Moved session from account {{from}} to {{to}}": "Moved session from account {{from}} to {{to}}",
     "Account {{from}} → {{to}}": "Account {{from}} → {{to}}",
     "From Account": "From Account",
-    "To Account": "To Account"
+    "To Account": "To Account",
+    "Comfort": "Comfort",
+    "Original": "Original",
+    "Mobile view": "Mobile view",
+    "Show all {{count}} nodes": "Show all {{count}} nodes",
+    "Show fewer nodes": "Show fewer nodes",
+    "Subscription configured": "Subscription configured",
+    "No subscription": "No subscription",
+    "{{count}} nodes": "{{count}} nodes",
+    "{{count}} bindable": "{{count}} bindable",
+    "{{count}} rules": "{{count}} rules",
+    "{{count}} channels": "{{count}} channels"
   }
 }

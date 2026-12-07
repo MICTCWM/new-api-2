@@ -5784,6 +5784,17 @@
     "Moved session from account {{from}} to {{to}}": "已將會話從帳號 {{from}} 移至 {{to}}",
     "Account {{from}} → {{to}}": "帳號 {{from}} → {{to}}",
     "From Account": "原帳號",
-    "To Account": "目標帳號"
+    "To Account": "目標帳號",
+    "Comfort": "舒適",
+    "Original": "原版",
+    "Mobile view": "行動端視圖",
+    "Show all {{count}} nodes": "展開全部 {{count}} 個節點",
+    "Show fewer nodes": "收合節點",
+    "Subscription configured": "訂閱已設定",
+    "No subscription": "未設定訂閱",
+    "{{count}} nodes": "{{count}} 個節點",
+    "{{count}} bindable": "{{count}} 個可綁定",
+    "{{count}} rules": "{{count}} 條規則",
+    "{{count}} channels": "{{count}} 個渠道"
   }
 }

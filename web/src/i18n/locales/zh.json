@@ -5784,6 +5784,17 @@
     "Moved session from account {{from}} to {{to}}": "已将会话从账号 {{from}} 迁移到 {{to}}",
     "Account {{from}} → {{to}}": "账号 {{from}} → {{to}}",
     "From Account": "原账号",
-    "To Account": "目标账号"
+    "To Account": "目标账号",
+    "Comfort": "舒适",
+    "Original": "原版",
+    "Mobile view": "移动端视图",
+    "Show all {{count}} nodes": "展开全部 {{count}} 个节点",
+    "Show fewer nodes": "收起节点",
+    "Subscription configured": "订阅已配置",
+    "No subscription": "未配置订阅",
+    "{{count}} nodes": "{{count}} 个节点",
+    "{{count}} bindable": "{{count}} 个可绑定",
+    "{{count}} rules": "{{count}} 条规则",
+    "{{count}} channels": "{{count}} 个渠道"
   }
 }

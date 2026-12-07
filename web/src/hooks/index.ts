@@ -30,3 +30,6 @@ export { useDebounce } from './use-debounce'
 
 // Media Query
 export { useMediaQuery } from './use-media-query'
+
+// Mobile presentation
+export { useMobileUiMode, type MobileUiMode } from './use-mobile-ui-mode'
