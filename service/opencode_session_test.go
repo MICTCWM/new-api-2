@@ -388,6 +388,7 @@ func TestResolveOpencodeSession_WithoutSplitDifferentChannelsStillDiffer(t *test
 }
 
 func TestNoteCommandPoolAccountSelection_BindsAccountThenMigrates(t *testing.T) {
+	require.NoError(t, resetOpencodeSessionStateForTest())
 	const channelID = 62001
 	body := fmt.Sprintf(`{"prompt_cache_key":"conv-account-bind-%d"}`, channelID)
 	c := newOpencodeSessionTestContext(t, body, "", "")
@@ -422,6 +423,7 @@ func TestNoteCommandPoolAccountSelection_BindsAccountThenMigrates(t *testing.T) 
 }
 
 func TestPreferredCommandPoolAccount_IgnoresBindingFromOtherChannel(t *testing.T) {
+	require.NoError(t, resetOpencodeSessionStateForTest())
 	const channelID = 62002
 	body := fmt.Sprintf(`{"prompt_cache_key":"conv-account-channel-%d"}`, channelID)
 	c := newOpencodeSessionTestContext(t, body, "", "")

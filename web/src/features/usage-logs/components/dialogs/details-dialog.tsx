@@ -532,6 +532,14 @@ function SessionLifecycleSection(props: {
   const toChannelId = sessionField(props.other, 'to_channel_id')
   const fromAccountId = sessionField(props.other, 'from_account_id')
   const toAccountId = sessionField(props.other, 'to_account_id')
+  // An account migration keeps the same channel id (from === to); hide the
+  // paired From/To Channel rows so it is not misread as a channel migration.
+  const isAccountMigration =
+    fromChannelId != null &&
+    toChannelId != null &&
+    String(fromChannelId) === String(toChannelId) &&
+    fromAccountId != null &&
+    toAccountId != null
   const waitSeconds = sessionField(props.other, 'wait_seconds')
   const queueResult = sessionField(props.other, 'result')
   const queueResultLabel =
@@ -601,14 +609,14 @@ function SessionLifecycleSection(props: {
       {groupName != null && groupName !== '' && (
         <DetailRow label={props.t('Group')} value={String(groupName)} mono />
       )}
-      {props.isAdmin && fromChannelId != null && (
+      {props.isAdmin && fromChannelId != null && !isAccountMigration && (
         <DetailRow
           label={props.t('From Channel')}
           value={String(fromChannelId)}
           mono
         />
       )}
-      {props.isAdmin && toChannelId != null && (
+      {props.isAdmin && toChannelId != null && !isAccountMigration && (
         <DetailRow
           label={props.t('To Channel')}
           value={String(toChannelId)}

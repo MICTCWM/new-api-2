@@ -166,11 +166,13 @@ export function useSessionLogsColumns(): ColumnDef<UsageLog>[] {
         if (fromAccountId != null && toAccountId != null) {
           return (
             <div className='flex max-w-[160px] flex-col gap-0.5 font-mono text-xs tabular-nums'>
-              {fromChannelId != null && toChannelId != null && (
-                <span className='text-muted-foreground'>
-                  {fromChannelId} → {toChannelId}
-                </span>
-              )}
+              {fromChannelId != null &&
+                toChannelId != null &&
+                String(fromChannelId) !== String(toChannelId) && (
+                  <span className='text-muted-foreground'>
+                    {fromChannelId} → {toChannelId}
+                  </span>
+                )}
               <span>
                 {t('Account {{from}} → {{to}}', {
                   from: fromAccountId,
