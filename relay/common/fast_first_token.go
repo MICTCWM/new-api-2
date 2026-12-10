@@ -28,6 +28,20 @@ type FastFirstTokenState struct {
 
 	writer func(*gin.Context) error
 	guard  func(func() error) error
+	// beforeWrite 在「确认要注入」之后、真正写帧之前执行一次（用于先提交 SSE 响应头）。
+	// 放在这里而不是写锁包装器里，是因为「跳过一次注入」的分支不能顺手把 200 提交出去。
+	beforeWrite func(*gin.Context) error
+
+	// 流层状态：占位帧必须在「请求刚发出、上游响应头还没回来」的窗口内就能写出，
+	// 所以流写锁、SSE 提交标记与定时注入 goroutine 都在请求入口登记，而不是等
+	// 上游流建立之后。这些字段由 streamMu 保护（与业务字段的 mu 分开，避免写锁
+	// 回调里再取 mu 造成锁序纠缠）。
+	streamMu   sync.Mutex
+	writeMu    *sync.Mutex
+	committed  bool
+	cancelLoop chan struct{}
+	loopActive bool
+	loops      sync.WaitGroup
 
 	// 上游首个 chat chunk 的元数据；用上游自己的 id/model/created 可以让占位帧与
 	// 后续真实帧保持同一条消息，避免按 id 聚合的客户端把它们拆成两条。
@@ -85,6 +99,17 @@ func (s *FastFirstTokenState) SetWriteGuard(guard func(func() error) error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.guard = guard
+}
+
+// SetBeforeWrite 设置「写占位帧之前」的钩子（入口层用它提交 SSE 响应头并 flush）。
+// 只在确认本次真的要注入时执行，跳过注入的分支不会触发。
+func (s *FastFirstTokenState) SetBeforeWrite(beforeWrite func(*gin.Context) error) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.beforeWrite = beforeWrite
 }
 
 // ObserveChatChunk 记录上游首个 chat chunk 的 id/model/created。只在尚未观测到
@@ -159,6 +184,7 @@ func (s *FastFirstTokenState) TryEmit(c *gin.Context) error {
 	s.mu.Lock()
 	guard := s.guard
 	writer := s.writer
+	beforeWrite := s.beforeWrite
 	s.mu.Unlock()
 	if guard == nil || writer == nil {
 		s.MarkSkipped("writer_unavailable")
@@ -184,6 +210,15 @@ func (s *FastFirstTokenState) TryEmit(c *gin.Context) error {
 		}
 		s.mu.Unlock()
 
+		// 确认要注入之后才提交 SSE 响应头：占位帧写出前失败时状态码仍可改回错误码。
+		if beforeWrite != nil {
+			if err := beforeWrite(c); err != nil {
+				s.mu.Lock()
+				s.skipped = "commit_failed"
+				s.mu.Unlock()
+				return err
+			}
+		}
 		if err := writer(c); err != nil {
 			s.mu.Lock()
 			s.skipped = "write_failed"
@@ -225,4 +260,106 @@ func (s *FastFirstTokenState) SkippedReason() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.skipped
+}
+
+// WriteMutex 返回本次请求唯一的流写锁。占位帧与 ping / 数据帧 / 结束帧共用同一把
+// 锁，因此无论谁先拿到锁都不会并发写同一个 ResponseWriter。请求入口先取一次，
+// 后续 StreamScannerHandler 复用同一实例。
+func (s *FastFirstTokenState) WriteMutex() *sync.Mutex {
+	if s == nil {
+		return new(sync.Mutex)
+	}
+	s.streamMu.Lock()
+	defer s.streamMu.Unlock()
+	if s.writeMu == nil {
+		s.writeMu = new(sync.Mutex)
+	}
+	return s.writeMu
+}
+
+// MarkStreamCommitted 记下「已经向下游提交了 SSE 响应头」。一旦提交，HTTP 状态码
+// 就不能再改，出错时只能在流内发错误事件。
+func (s *FastFirstTokenState) MarkStreamCommitted() {
+	if s == nil {
+		return
+	}
+	s.streamMu.Lock()
+	defer s.streamMu.Unlock()
+	s.committed = true
+}
+
+// StreamCommitted 报告 SSE 响应头是否已经提交给下游。
+func (s *FastFirstTokenState) StreamCommitted() bool {
+	if s == nil {
+		return false
+	}
+	s.streamMu.Lock()
+	defer s.streamMu.Unlock()
+	return s.committed
+}
+
+// BeginEmitter 为当前这次尝试申请启动定时注入 goroutine。返回 false 表示不该启动：
+// 已经注入过（占位词只写一次），或同一时刻已有 goroutine 在等定时点。
+//
+// 每次上游尝试都重新申请，是为了让「上一次尝试在上游快速失败、占位词还没来得及写」
+// 的情况能在下一次尝试里继续等到原定时点——注入窗口锚定请求到达时刻，不随重试重算。
+func (s *FastFirstTokenState) BeginEmitter() (chan struct{}, bool) {
+	if s == nil {
+		return nil, false
+	}
+	s.mu.Lock()
+	emitted := !s.emittedAt.IsZero()
+	s.mu.Unlock()
+	if emitted {
+		return nil, false
+	}
+	s.streamMu.Lock()
+	defer s.streamMu.Unlock()
+	if s.loopActive {
+		return nil, false
+	}
+	cancel := make(chan struct{})
+	s.cancelLoop = cancel
+	s.loopActive = true
+	s.loops.Add(1)
+	return cancel, true
+}
+
+// EndEmitter 标记定时 goroutine 已退出，允许下一次尝试重新申请。
+func (s *FastFirstTokenState) EndEmitter() {
+	if s == nil {
+		return
+	}
+	s.streamMu.Lock()
+	s.loopActive = false
+	s.streamMu.Unlock()
+	s.loops.Done()
+}
+
+// StopEmitter 通知正在等待定时点的 goroutine 放弃注入（handler 即将返回或本次尝试
+// 已结束）。可重复调用。
+func (s *FastFirstTokenState) StopEmitter() {
+	if s == nil {
+		return
+	}
+	s.streamMu.Lock()
+	cancel := s.cancelLoop
+	s.cancelLoop = nil
+	s.streamMu.Unlock()
+	if cancel != nil {
+		select {
+		case <-cancel:
+		default:
+			close(cancel)
+		}
+	}
+}
+
+// WaitEmitters 等待所有定时注入 goroutine 退出。必须在 gin.Context 被回收之前调用，
+// 否则 goroutine 可能向已复用的 ResponseWriter 写入。
+func (s *FastFirstTokenState) WaitEmitters() {
+	if s == nil {
+		return
+	}
+	s.loops.Wait()
 }

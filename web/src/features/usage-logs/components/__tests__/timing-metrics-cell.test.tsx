@@ -36,75 +36,58 @@ function renderCell(props: Partial<CellProps> = {}) {
   )
 }
 
-describe('TimingMetricsCell fast first token', () => {
-  test('keeps the regular First token label when the feature is off', () => {
-    const { rerender } = renderCell()
+/**
+ * 契约：时序单元格只暴露一个「首字」标识。
+ *
+ * 网关的快速首字（fast first token）只写进日志的 other.fast_first_token 供
+ * 统计使用，不在界面上额外增加标识——即不改称首字文案，也不加任何 pill。
+ */
+describe('TimingMetricsCell first token row', () => {
+  test('renders a single First token label in bar mode', () => {
+    const { container } = renderCell()
 
     expect(screen.getByText('First token')).toBeInTheDocument()
-    expect(screen.queryByText('Real First Token')).toBeNull()
-    expect(screen.queryByText('Fast First Token')).toBeNull()
-
-    rerender(
-      <TimingMetricsCell
-        useTimeSec={2.4}
-        completionTokens={340}
-        frtMs={1200}
-        isStream
-        fastFirstToken={false}
-      />
-    )
-
-    expect(screen.getByText('First token')).toBeInTheDocument()
-    expect(screen.queryByText('Real First Token')).toBeNull()
-    expect(screen.queryByText('Fast First Token')).toBeNull()
-  })
-
-  test('relabels the first-token row and shows the fast badge in bar mode', () => {
-    renderCell({ fastFirstToken: true })
-
-    expect(screen.getByText('Real First Token')).toBeInTheDocument()
-    expect(screen.queryByText('First token')).toBeNull()
-
-    const badge = screen.getByText('Fast First Token')
-    expect(badge).toBeInTheDocument()
-    expect(badge).toHaveClass(
-      'rounded',
-      'bg-muted',
-      'px-1',
-      'py-0.5',
-      'text-[10px]',
-      'text-muted-foreground'
-    )
-
-    // The displayed latency stays the real first-token time (frtMs),
-    // not the placeholder timing.
     expect(screen.getByText('1.2s')).toBeInTheDocument()
+    expect(screen.getByText('Duration')).toBeInTheDocument()
+    expect(screen.getByText('2.4s')).toBeInTheDocument()
+
+    // 没有改称、没有额外 pill
+    expect(screen.queryByText('Real First Token')).toBeNull()
+    expect(screen.queryByText('Fast First Token')).toBeNull()
+    expect(container.textContent).not.toContain('Real First Token')
+    expect(container.textContent).not.toContain('Fast First Token')
   })
 
-  test('shows the same relabel and badge in dot mode', () => {
-    renderCell({ fastFirstToken: true, indicator: 'dot' })
+  test('renders a single First token label in dot mode', () => {
+    const { container } = renderCell({ indicator: 'dot' })
 
-    expect(screen.getByText('Real First Token')).toBeInTheDocument()
-    expect(screen.getByText('Fast First Token')).toBeInTheDocument()
+    expect(screen.getByText('First token')).toBeInTheDocument()
+    expect(screen.getByText('2.4s')).toBeInTheDocument()
+
+    // dot 模式只多两个状态圆点，没有第二个首字标识
+    expect(container.querySelectorAll('span[aria-hidden="true"]')).toHaveLength(2)
+    expect(container.textContent).not.toContain('Fast First Token')
+  })
+
+  test('hides the first-token row for non-stream requests', () => {
+    renderCell({ isStream: false })
+
     expect(screen.queryByText('First token')).toBeNull()
+    expect(screen.getByText('Duration')).toBeInTheDocument()
+    expect(screen.getByText('2.4s')).toBeInTheDocument()
   })
 
-  test('keeps the badge visible with the neutral status variant when frt is missing', () => {
-    renderCell({ fastFirstToken: true, frtMs: undefined })
+  test('falls back to N/A when the first-token latency is missing', () => {
+    renderCell({ frtMs: undefined })
 
-    expect(screen.getByText('Real First Token')).toBeInTheDocument()
-    expect(screen.getByText('Fast First Token')).toBeInTheDocument()
+    expect(screen.getByText('First token')).toBeInTheDocument()
     expect(screen.getByText('N/A')).toBeInTheDocument()
   })
 
-  test('hides the first-token row and badge for non-stream requests even when the flag is true', () => {
-    renderCell({ isStream: false, fastFirstToken: true })
+  test('keeps the First token row when the latency is not positive', () => {
+    renderCell({ frtMs: 0 })
 
-    expect(screen.queryByText('First token')).toBeNull()
-    expect(screen.queryByText('Real First Token')).toBeNull()
-    expect(screen.queryByText('Fast First Token')).toBeNull()
-
-    // The duration row still renders for non-stream requests.
-    expect(screen.getByText('Duration')).toBeInTheDocument()
+    expect(screen.getByText('First token')).toBeInTheDocument()
+    expect(screen.getByText('N/A')).toBeInTheDocument()
   })
 })

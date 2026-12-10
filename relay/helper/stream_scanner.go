@@ -104,11 +104,16 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		scanner     = NewStreamScanner(resp.Body)
 		ticker      = time.NewTicker(streamingTimeout)
 		pingTicker  *time.Ticker
-		writeMutex  sync.Mutex     // Mutex to protect concurrent writes
 		wg          sync.WaitGroup // 用于等待所有 goroutine 退出
 		cleanupOnce sync.Once
 		stopOnce    sync.Once
 	)
+	// 快速首字的占位帧在请求入口就已经可能写出，所以这里必须复用同一个流写锁，
+	// 不能重新 new 一把，否则占位帧与数据帧会并发写同一个 ResponseWriter。
+	writeMutex := new(sync.Mutex)
+	if info.FastFirstToken != nil {
+		writeMutex = info.FastFirstToken.WriteMutex()
+	}
 
 	stop := func() {
 		stopOnce.Do(func() {
@@ -210,10 +215,9 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 
 	dataChan := make(chan string, 10)
 
-	// 快速首字：到点且上游仍无真实首字时，先向下游写一个思考占位词。
-	// 写入与数据帧共用 writeMutex，因此不会与 ping / 数据帧 / 结束帧并发写同一个
-	// ResponseWriter；goroutine 挂在 wg 上，cleanup 的 wg.Wait() 保证 handler 返回
-	// 前它一定已经退出，不会在 gin 回收 context 之后再写。
+	// 快速首字：占位帧的写入器、流写锁与定时 goroutine 已在请求入口就绪
+	// （helper.EnsureFastFirstTokenStream）。这里只做兜底：若某个 adaptor 没走入口
+	// 安装，就在开流时补装一次；已经注入过或已有 goroutine 在等定时点时不会再启动。
 	if fastFirstToken := info.FastFirstToken; fastFirstToken != nil {
 		fastFirstToken.SetWriteGuard(func(fn func() error) error {
 			writeMutex.Lock()
@@ -221,37 +225,10 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			ExtendWriteDeadline(c)
 			return fn()
 		})
-		wg.Add(1)
-		gopool.Go(func() {
-			defer func() {
-				if r := recover(); r != nil {
-					logger.LogError(c, fmt.Sprintf("fast first token goroutine panic: %v", r))
-				}
-				wg.Done()
-			}()
-			timer := time.NewTimer(time.Until(fastFirstToken.Deadline()))
-			defer timer.Stop()
-			select {
-			case <-timer.C:
-			case <-stopChan:
-				fastFirstToken.MarkSkipped("stream_closed")
-				return
-			case <-ctx.Done():
-				fastFirstToken.MarkSkipped("context_done")
-				return
-			case <-c.Request.Context().Done():
-				fastFirstToken.MarkSkipped("client_gone")
-				return
-			}
-			if err := fastFirstToken.TryEmit(c); err != nil {
-				// 写下游失败通常意味着客户端已断开，按跳过处理，不影响真实链路。
-				logger.LogError(c, "fast first token emit failed: "+err.Error())
-			} else if fastFirstToken.Emitted() {
-				logger.LogDebug(c, fmt.Sprintf("fast first token emitted: word=%q", fastFirstToken.Word()))
-			} else {
-				logger.LogDebug(c, "fast first token skipped: "+fastFirstToken.SkippedReason())
-			}
+		fastFirstToken.SetBeforeWrite(func(ctx *gin.Context) error {
+			return commitFastFirstTokenStream(ctx, fastFirstToken)
 		})
+		startFastFirstTokenEmitter(c, fastFirstToken)
 	}
 
 	wg.Add(1)
@@ -494,6 +471,8 @@ func writeEmptyStreamSSEError(c *gin.Context, info *relaycommon.RelayInfo, statu
 	if c == nil || c.Writer == nil {
 		return
 	}
+	// 已经在流内写过错误事件，最终错误处理不要再补一份。
+	MarkFastFirstTokenStreamErrorWritten(c)
 	ExtendWriteDeadline(c)
 	apiErr := types.NewErrorWithStatusCode(cause, types.ErrorCodeEmptyResponse, statusCode)
 	openAIError := apiErr.ToOpenAIError()
@@ -537,5 +516,12 @@ func writeEmptyStreamSSEError(c *gin.Context, info *relaycommon.RelayInfo, statu
 		})
 	default:
 		writeError(map[string]any{"error": openAIError})
+		// 「快速首字」占位词已经写出时，HTTP 200 在注入那一刻就提交了，客户端一定
+		// 已经在流里等着后续帧，所以这里补 [DONE] 正常收尾，避免下游挂住。没有启用
+		// 快速首字时保持原有契约（只发错误事件，不合成 [DONE]）。
+		if info != nil && info.FastFirstToken != nil && info.FastFirstToken.Emitted() {
+			c.Render(-1, common.CustomEvent{Data: "data: [DONE]"})
+			_ = FlushWriter(c)
+		}
 	}
 }

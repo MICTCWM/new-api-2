@@ -246,11 +246,10 @@ export interface LogOtherData {
   audio_completion_ratio?: number
   frt?: number
   /**
-   * True when this request used the "Fast First Token" feature: a placeholder
-   * thinking word was streamed to the client before the real first token
-   * (reasoning_content) arrived. Absent when the feature was off or did not
-   * fire. `frt` still records the real first-token latency, never the
-   * placeholder timing.
+   * Telemetry only: the gateway streamed a placeholder thinking word before the
+   * upstream first token arrived. Absent when the channel option was off or the
+   * placeholder was never written. The UI does not surface this flag, and `frt`
+   * always records the real first-token latency, never the placeholder timing.
    */
   fast_first_token?: boolean
   // Tiered (expression-based) billing fields, set by backend when

@@ -721,7 +721,6 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
             completionTokens={log.completion_tokens}
             frtMs={other?.frt}
             isStream={log.is_stream}
-            fastFirstToken={other?.fast_first_token === true}
           />
         )
       },

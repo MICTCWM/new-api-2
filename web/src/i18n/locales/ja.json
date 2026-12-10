@@ -5776,7 +5776,6 @@
     "Fallback Retry": "フォールバックリトライ",
     "When this channel is used as a fallback and the request fails, retry on this channel according to Channel Retry before moving to the next fallback.": "このチャネルがフォールバックとして使用され、リクエストが失敗した場合、次のフォールバックに移る前に「チャネルリトライ」の回数だけこのチャネルで再試行します。",
     "Fast First Token": "高速初回トークン",
-    "Returns a placeholder thinking word downstream within 0.5-1.4s so the upstream real first token has time to arrive. Chat streaming only.": "リクエスト開始から0.5～1.4秒以内に思考のプレースホルダー語を下流へ返し、上流の本当の初回トークンの到着までの時間を確保します。Chatのストリーミングリクエストのみ対象。",
-    "Real First Token": "実際の初回トークン"
+    "Returns a placeholder thinking word downstream within 0.5-1.4s so the upstream real first token has time to arrive. Chat streaming only.": "リクエスト開始から0.5～1.4秒以内に思考のプレースホルダー語を下流へ返し、上流の本当の初回トークンの到着までの時間を確保します。Chatのストリーミングリクエストのみ対象。"
   }
 }

@@ -144,6 +144,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			}
 
 			if c.Writer != nil && c.Writer.Written() {
+				// 「快速首字」占位词已经写出时 HTTP 200 已经提交，状态码不能再改：
+				// 在已建立的流内发一个 error 事件并补 [DONE]，保证下游不会挂住等结束帧。
+				// 没启用快速首字（或占位词没写出去）时行为完全不变。
+				if relayInfo != nil && relayInfo.FastFirstToken != nil && relayInfo.FastFirstToken.Emitted() {
+					helper.WriteFastFirstTokenStreamError(c, relayInfo, newAPIError)
+				}
 				// A streaming handler may have already committed a 200 response
 				// (or written an SSE error event). Never append a JSON error body
 				// after SSE bytes; the handler owns the downstream protocol.

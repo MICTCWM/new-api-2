@@ -5797,7 +5797,6 @@
     "{{count}} rules": "{{count}} 条规则",
     "{{count}} channels": "{{count}} 个渠道",
     "Fast First Token": "快速首字",
-    "Returns a placeholder thinking word downstream within 0.5-1.4s so the upstream real first token has time to arrive. Chat streaming only.": "在请求开始后 0.5～1.4 秒内先向下游返回一个思考占位词，为上游真实首字争取时间。仅对 Chat 流式请求生效。",
-    "Real First Token": "真实首字"
+    "Returns a placeholder thinking word downstream within 0.5-1.4s so the upstream real first token has time to arrive. Chat streaming only.": "在请求开始后 0.5～1.4 秒内先向下游返回一个思考占位词，为上游首个真实 token 争取时间。仅对 Chat 流式请求生效。"
   }
 }

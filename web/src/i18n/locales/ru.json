@@ -5776,7 +5776,6 @@
     "Fallback Retry": "Повтор при резервировании",
     "When this channel is used as a fallback and the request fails, retry on this channel according to Channel Retry before moving to the next fallback.": "Если этот канал используется как резервный и запрос завершается ошибкой, повторите запрос на этом канале в соответствии с «Повтор канала», прежде чем перейти к следующему резервному каналу.",
     "Fast First Token": "Быстрый первый токен",
-    "Returns a placeholder thinking word downstream within 0.5-1.4s so the upstream real first token has time to arrive. Chat streaming only.": "Отдаёт клиенту слово-заполнитель в блоке рассуждений в течение 0,5–1,4 с после начала запроса, чтобы дать время на приход реального первого токена. Только для потоковых запросов Chat.",
-    "Real First Token": "Реальный первый токен"
+    "Returns a placeholder thinking word downstream within 0.5-1.4s so the upstream real first token has time to arrive. Chat streaming only.": "Отдаёт клиенту слово-заполнитель в блоке рассуждений в течение 0,5–1,4 с после начала запроса, чтобы дать время на приход реального первого токена. Только для потоковых запросов Chat."
   }
 }

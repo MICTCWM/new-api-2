@@ -129,6 +129,29 @@ func sendStreamDataWith(c *gin.Context, info *relaycommon.RelayInfo, data string
 	return writeObject(c, lastStreamResponse)
 }
 
+// fastFirstTokenWriter 返回「快速首字」占位帧的写入器：复用 sendStreamData 的
+// 思考/正文状态机（只把写出改成立即写出），因此 thinking_to_content 渠道会把占位
+// 词折叠进 <think> 正文，与后续真实帧保持同一套折叠状态。
+//
+// 入口层（relay.TextHelper）在发上游请求之前就会通过 Adaptor.FastFirstTokenWriter
+// 装上它，保证占位帧不必等上游响应头。
+func fastFirstTokenWriter(info *relaycommon.RelayInfo) func(*gin.Context) error {
+	return func(target *gin.Context) error {
+		chunk := helper.BuildFastFirstTokenChunk(target, info, info.FastFirstToken)
+		data, marshalErr := common.Marshal(chunk)
+		if marshalErr != nil {
+			return marshalErr
+		}
+		return sendStreamDataImmediate(target, info, string(data), info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
+	}
+}
+
+// FastFirstTokenWriter 实现 helper.FastFirstTokenWriterProvider：让占位帧写入器在
+// 请求入口就能装上，而不是等上游响应头回来进入流处理阶段。
+func (a *Adaptor) FastFirstTokenWriter(info *relaycommon.RelayInfo) func(*gin.Context) error {
+	return fastFirstTokenWriter(info)
+}
+
 func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil {
 		logger.LogError(c, "invalid response or response body")
@@ -157,14 +180,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	// 思考占位词。占位帧仍走 sendStreamData 的思考/正文状态机，因此
 	// thinking_to_content 渠道会把它折叠成 <think> 正文；Command 隐藏思考渠道
 	// 不启用（见 helper.FastFirstTokenEligible）。
-	helper.PrepareFastFirstToken(c, info, func(target *gin.Context) error {
-		chunk := helper.BuildFastFirstTokenChunk(target, info, info.FastFirstToken)
-		data, marshalErr := common.Marshal(chunk)
-		if marshalErr != nil {
-			return marshalErr
-		}
-		return sendStreamDataImmediate(target, info, string(data), info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
-	})
+	helper.PrepareFastFirstToken(c, info, fastFirstTokenWriter(info))
 
 	scannerErr := helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if lastStreamData != "" {

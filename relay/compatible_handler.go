@@ -114,7 +114,22 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	// 覆盖所有上游渠道类型，具体 adaptor 会换上自己的写入器，例如 OpenAI 适配器
 	// 复用 thinking_to_content 的折叠状态机）；重试命中同一状态，占位词已经写过就
 	// 不再重复注入，避免下游思考流里出现两个占位词。
-	helper.PrepareFastFirstToken(c, info, nil)
+	var fastFirstTokenWriter func(*gin.Context) error
+	if provider, ok := adaptor.(helper.FastFirstTokenWriterProvider); ok {
+		fastFirstTokenWriter = provider.FastFirstTokenWriter(info)
+	}
+	helper.PrepareFastFirstToken(c, info, fastFirstTokenWriter)
+
+	// 快速首字：流写锁、写入器与定时注入 goroutine 在发上游请求之前就绪，占位帧
+	// 到点直接写下游并 flush，不等上游响应头——否则上游 header 晚于窗口时占位词就
+	// 完全失去「为真实首字争取时间」的意义。本次尝试结束前必须等 goroutine 退出，
+	// 避免它在 gin 回收 context 之后再写。
+	if fastFirstToken := helper.EnsureFastFirstTokenStream(c, info); fastFirstToken != nil {
+		defer func() {
+			fastFirstToken.StopEmitter()
+			fastFirstToken.WaitEmitters()
+		}()
+	}
 
 	passThroughGlobal := model_setting.GetGlobalSettings().PassThroughRequestEnabled
 	if info.RelayMode == relayconstant.RelayModeChatCompletions &&
