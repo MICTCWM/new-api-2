@@ -367,4 +367,48 @@ describe('connection logs mobile densities', () => {
 
     expect(window.localStorage.getItem(VIEW_MODE_STORAGE_KEY)).toBe('compact')
   })
+
+  test('matrix tiles roll the live total and split cadence into 12 bars', async () => {
+    const streamingItem: ConnectionLogItem = {
+      ...BASE_ITEM,
+      state: 'streaming',
+      first_token_at: BASE_ITEM.started_at + 600,
+      ttft_ms: 600,
+      output_tokens: 88,
+      stream_chunks: 12,
+      output_cadence: Array.from({ length: 24 }, (_, index) => index % 4),
+    }
+    mockGetConnectionLogs.mockResolvedValue({
+      success: true,
+      data: snapshot([streamingItem, COMPLETED_ITEM]),
+    })
+
+    const { container } = renderPanel()
+    fireEvent.click(await screen.findByRole('button', { name: 'Grid view' }))
+
+    const activeCell = container.querySelector(
+      '[data-connection-request-id="req-a"]'
+    ) as HTMLElement
+    expect(
+      activeCell.querySelectorAll('[data-slot="connection-grid-bar"]')
+    ).toHaveLength(12)
+    expect(
+      activeCell.querySelector('[data-slot="connection-grid-output"]')
+    ).toHaveTextContent('88')
+    expect(
+      activeCell.querySelector('[data-slot="connection-grid-bar"]')
+    ).toHaveClass('opacity-90')
+
+    const completedCell = container.querySelector(
+      '[data-connection-request-id="req-b"]'
+    ) as HTMLElement
+    expect(
+      completedCell.querySelector('[data-slot="connection-grid-output"]')
+    ).toHaveTextContent('512')
+    // The finished tile keeps the skeleton but carries no live animation.
+    expect(completedCell.querySelector('.connection-odo-roll')).toBeNull()
+    expect(
+      completedCell.querySelector('[data-slot="connection-grid-bar"]')
+    ).toHaveClass('opacity-0')
+  })
 })

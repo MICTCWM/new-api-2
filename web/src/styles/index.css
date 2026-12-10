@@ -719,6 +719,32 @@ For commercial licensing, please contact support@quantumnous.com
   }
 }
 
+/* ── Connection matrix odometer tile ── */
+/* The tile samples its live total every 280ms and replays this slide on each
+ * change, so the number reads as a counter instead of swapping digits. The
+ * keyed remount resets the animation; the fixed 28px row keeps the tile from
+ * reflowing while it plays. */
+.connection-odo-roll {
+  animation: connection-odo-roll 280ms cubic-bezier(0.22, 0.85, 0.3, 1);
+}
+
+@keyframes connection-odo-roll {
+  from {
+    transform: translateY(64%);
+    opacity: 0;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .connection-odo-roll {
+    animation: none;
+  }
+}
+
 /* ── Connection beat meter ── */
 /* Bars keep a fixed 14px box and scale from the bottom, so the animation runs
  * on the compositor. Animating height here relaid out every bar on every row
