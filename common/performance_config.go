@@ -40,9 +40,9 @@ func init() {
 		DiskThreshold:          90,
 		CPUResumeThreshold:     80,
 		AdmissionEnabled:       GetEnvOrDefaultBool("ADMISSION_ENABLED", true),
-		AdmissionMaxConcurrent: GetEnvOrDefault("ADMISSION_MAX_CONCURRENT", 500),
+		AdmissionMaxConcurrent: GetEnvOrDefault("ADMISSION_MAX_CONCURRENT", 1500),
 		AdmissionWaitingRoom:   GetEnvOrDefault("ADMISSION_WAITING_ROOM", 8192),
-		AdmissionMaxPerUser:    GetEnvOrDefault("ADMISSION_MAX_PER_USER", 500),
+		AdmissionMaxPerUser:    GetEnvOrDefault("ADMISSION_MAX_PER_USER", 1500),
 	})
 }
 

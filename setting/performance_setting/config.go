@@ -52,11 +52,11 @@ var performanceSetting = PerformanceSetting{
 
 	MonitorCPUResumeThreshold: 80,
 	AdmissionEnabled:          true,
-	// 默认放宽到 500/500：准入控制的本意是 CPU 过载时排队，
+	// 默认放宽到 1500/1500：准入控制的本意是 CPU 过载时排队，
 	// 而不是给正常流量设一道 32 并发的硬墙。
-	AdmissionMaxConcurrent: 500,
+	AdmissionMaxConcurrent: 1500,
 	AdmissionWaitingRoom:   8192,
-	AdmissionMaxPerUser:    500,
+	AdmissionMaxPerUser:    1500,
 }
 
 func init() {

@@ -30,7 +30,7 @@ import (
 // no longer answers 503 for CPU pressure.
 
 const (
-	defaultAdmissionMaxConcurrent = 500
+	defaultAdmissionMaxConcurrent = 1500
 	defaultAdmissionWaitingRoom   = 8192
 )
 

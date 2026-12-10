@@ -11,8 +11,8 @@ import (
 // 会在 200 并发时把请求塞进等待队列，表现为首字 6~7 秒。
 func TestDefaultAdmissionLimitsAllowBurst(t *testing.T) {
 	require.True(t, performanceSetting.AdmissionEnabled)
-	require.Equal(t, 500, performanceSetting.AdmissionMaxConcurrent)
-	require.Equal(t, 500, performanceSetting.AdmissionMaxPerUser)
+	require.Equal(t, 1500, performanceSetting.AdmissionMaxConcurrent)
+	require.Equal(t, 1500, performanceSetting.AdmissionMaxPerUser)
 }
 
 // 环境变量优先于配置默认值/数据库值，便于改 env 重启后即时调整上限。
