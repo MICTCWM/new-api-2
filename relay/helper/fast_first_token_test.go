@@ -212,9 +212,9 @@ func TestBuildFastFirstTokenChunk(t *testing.T) {
 
 	// 未观测到上游首帧时，用网关请求号兜底，而不是空 id。
 	c2, _ := newFastFirstTokenTestContext()
-	chunk2 := BuildFastFirstTokenChunk(c2, info, relaycommon.NewFastFirstTokenState("用户", time.Now()))
+	chunk2 := BuildFastFirstTokenChunk(c2, info, relaycommon.NewFastFirstTokenState("User", time.Now()))
 	require.True(t, strings.HasPrefix(chunk2.Id, "chatcmpl-"))
-	require.Equal(t, "用户 ", chunk2.Choices[0].Delta.GetReasoningContent())
+	require.Equal(t, "User ", chunk2.Choices[0].Delta.GetReasoningContent())
 	require.Equal(t, "deepseek-v4.1-flash", chunk2.Model)
 
 	// 序列化后必须仍是合法的 chat chunk，且 reasoning_content 位于 delta 内。

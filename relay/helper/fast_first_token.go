@@ -43,7 +43,7 @@ var fastFirstTokenWordTable = []fastFirstTokenWord{
 	{"So", 1445},
 	{"No", 1287},
 	{"Good", 1002},
-	{"用户", 973},
+	{"User", 973},
 	{"I", 961},
 	{"All", 853},
 	{"Key", 764},
