@@ -52,9 +52,11 @@ var performanceSetting = PerformanceSetting{
 
 	MonitorCPUResumeThreshold: 80,
 	AdmissionEnabled:          true,
-	AdmissionMaxConcurrent:    256,
-	AdmissionWaitingRoom:      8192,
-	AdmissionMaxPerUser:       32,
+	// 默认放宽到 500/500：准入控制的本意是 CPU 过载时排队，
+	// 而不是给正常流量设一道 32 并发的硬墙。
+	AdmissionMaxConcurrent: 500,
+	AdmissionWaitingRoom:   8192,
+	AdmissionMaxPerUser:    500,
 }
 
 func init() {
@@ -79,10 +81,10 @@ func syncToCommon() {
 		MemoryThreshold:        performanceSetting.MonitorMemoryThreshold,
 		DiskThreshold:          performanceSetting.MonitorDiskThreshold,
 		CPUResumeThreshold:     performanceSetting.MonitorCPUResumeThreshold,
-		AdmissionEnabled:       performanceSetting.AdmissionEnabled,
-		AdmissionMaxConcurrent: performanceSetting.AdmissionMaxConcurrent,
-		AdmissionWaitingRoom:   performanceSetting.AdmissionWaitingRoom,
-		AdmissionMaxPerUser:    performanceSetting.AdmissionMaxPerUser,
+		AdmissionEnabled:       common.GetEnvOrDefaultBool("ADMISSION_ENABLED", performanceSetting.AdmissionEnabled),
+		AdmissionMaxConcurrent: common.GetEnvOrDefault("ADMISSION_MAX_CONCURRENT", performanceSetting.AdmissionMaxConcurrent),
+		AdmissionWaitingRoom:   common.GetEnvOrDefault("ADMISSION_WAITING_ROOM", performanceSetting.AdmissionWaitingRoom),
+		AdmissionMaxPerUser:    common.GetEnvOrDefault("ADMISSION_MAX_PER_USER", performanceSetting.AdmissionMaxPerUser),
 	})
 }
 

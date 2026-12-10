@@ -30,17 +30,19 @@ type PerformanceMonitorConfig struct {
 var performanceMonitorConfig atomic.Value
 
 func init() {
-	// 初始化默认配置
+	// 初始化默认配置。准入上限支持环境变量覆盖，优先级为
+	// 环境变量 > options 表中的 performance_setting.* > 这里的默认值。
+	// 生产上调整上限不必重新构建镜像，改环境变量重启即可。
 	performanceMonitorConfig.Store(PerformanceMonitorConfig{
 		Enabled:                true,
 		CPUThreshold:           90,
 		MemoryThreshold:        90,
 		DiskThreshold:          90,
 		CPUResumeThreshold:     80,
-		AdmissionEnabled:       true,
-		AdmissionMaxConcurrent: 256,
-		AdmissionWaitingRoom:   8192,
-		AdmissionMaxPerUser:    32,
+		AdmissionEnabled:       GetEnvOrDefaultBool("ADMISSION_ENABLED", true),
+		AdmissionMaxConcurrent: GetEnvOrDefault("ADMISSION_MAX_CONCURRENT", 500),
+		AdmissionWaitingRoom:   GetEnvOrDefault("ADMISSION_WAITING_ROOM", 8192),
+		AdmissionMaxPerUser:    GetEnvOrDefault("ADMISSION_MAX_PER_USER", 500),
 	})
 }
 
