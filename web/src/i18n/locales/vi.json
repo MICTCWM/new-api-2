@@ -5774,6 +5774,9 @@
     "Fake non-stream": "Giả phi luồng",
     "Client receives one non-stream JSON response; the gateway calls upstream with stream=true and aggregates the SSE. Billing fields stay unchanged.": "Máy khách nhận một phản hồi JSON không luồng; gateway gọi upstream với stream=true và tổng hợp SSE. Các trường tính phí không thay đổi.",
     "Fallback Retry": "Thử lại khi dự phòng",
-    "When this channel is used as a fallback and the request fails, retry on this channel according to Channel Retry before moving to the next fallback.": "Khi kênh này được dùng làm kênh dự phòng và yêu cầu thất bại, hãy thử lại trên kênh này theo “Thử lại kênh” trước khi chuyển sang kênh dự phòng tiếp theo."
+    "When this channel is used as a fallback and the request fails, retry on this channel according to Channel Retry before moving to the next fallback.": "Khi kênh này được dùng làm kênh dự phòng và yêu cầu thất bại, hãy thử lại trên kênh này theo “Thử lại kênh” trước khi chuyển sang kênh dự phòng tiếp theo.",
+    "Fast First Token": "Token đầu nhanh",
+    "Returns a placeholder thinking word downstream within 0.5-1.4s so the upstream real first token has time to arrive. Chat streaming only.": "Trả về một từ suy luận giữ chỗ cho downstream trong 0,5–1,4 giây sau khi bắt đầu yêu cầu, để có thời gian chờ token đầu thật từ upstream. Chỉ áp dụng cho yêu cầu Chat dạng streaming.",
+    "Real First Token": "Token đầu thật"
   }
 }

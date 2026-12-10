@@ -119,6 +119,10 @@ type ChannelOtherSettings struct {
 	UpstreamModelUpdateLastRemovedModels  []string              `json:"upstream_model_update_last_removed_models,omitempty"`  // 上次检测到的可删除模型
 	UpstreamModelUpdateIgnoredModels      []string              `json:"upstream_model_update_ignored_models,omitempty"`       // 手动忽略的模型
 	AdvancedCustom                        *AdvancedCustomConfig `json:"advanced_custom,omitempty"`
+
+	// FastFirstTokenEnabled 快速首字：chat 流式请求在 0.5~1.4 秒内先向下游吐一个
+	// 思考首字，为上游真实首字争取时间。只对 chat 型流式请求生效，不影响计费。
+	FastFirstTokenEnabled bool `json:"fast_first_token_enabled,omitempty"`
 }
 
 func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {

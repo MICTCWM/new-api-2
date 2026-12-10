@@ -21,8 +21,26 @@ import (
 )
 
 func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
+	return sendStreamDataWith(c, info, data, forceFormat, thinkToContent, false)
+}
+
+// sendStreamDataImmediate 与 sendStreamData 走完全相同的思考/正文状态机，只是把
+// 写下游的方式换成「立即写出」：不进出站改写规则的文本滞留缓冲。仅供「快速首字」
+// 占位帧使用，它必须在上游首 token 之前到达下游。
+func sendStreamDataImmediate(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
+	return sendStreamDataWith(c, info, data, forceFormat, thinkToContent, true)
+}
+
+func sendStreamDataWith(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool, immediate bool) error {
 	if data == "" {
 		return nil
+	}
+
+	writeRaw := helper.StringData
+	writeObject := helper.ObjectData
+	if immediate {
+		writeRaw = helper.StringDataImmediate
+		writeObject = helper.ObjectDataImmediate
 	}
 
 	// When the Command channel hides thinking, the reasoning must stay in its own
@@ -36,7 +54,7 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 	}
 
 	if !forceFormat && !thinkToContent {
-		return helper.StringData(c, data)
+		return writeRaw(c, data)
 	}
 
 	var lastStreamResponse dto.ChatCompletionsStreamResponse
@@ -45,7 +63,7 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 	}
 
 	if !thinkToContent {
-		return helper.ObjectData(c, lastStreamResponse)
+		return writeObject(c, lastStreamResponse)
 	}
 
 	hasThinkingContent := false
@@ -73,12 +91,12 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 			}
 			info.ThinkingContentInfo.IsFirstThinkingContent = false
 			info.ThinkingContentInfo.HasSentThinkingContent = true
-			return helper.ObjectData(c, response)
+			return writeObject(c, response)
 		}
 	}
 
 	if lastStreamResponse.Choices == nil || len(lastStreamResponse.Choices) == 0 {
-		return helper.ObjectData(c, lastStreamResponse)
+		return writeObject(c, lastStreamResponse)
 	}
 
 	// Process each choice
@@ -93,7 +111,7 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 				response.Choices[j].Delta.Reasoning = nil
 			}
 			info.ThinkingContentInfo.SendLastThinkingContent = true
-			helper.ObjectData(c, response)
+			writeObject(c, response)
 		}
 
 		// Convert reasoning content to regular content if any
@@ -108,7 +126,7 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 		}
 	}
 
-	return helper.ObjectData(c, lastStreamResponse)
+	return writeObject(c, lastStreamResponse)
 }
 
 func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
@@ -134,6 +152,19 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	// 检查是否为音频模型
 	isAudioModel := strings.Contains(strings.ToLower(model), "audio")
+
+	// 快速首字：渠道开启且是 chat 流式请求时，在 0.5~1.4s 窗口内先向下游吐一个
+	// 思考占位词。占位帧仍走 sendStreamData 的思考/正文状态机，因此
+	// thinking_to_content 渠道会把它折叠成 <think> 正文；Command 隐藏思考渠道
+	// 不启用（见 helper.FastFirstTokenEligible）。
+	helper.PrepareFastFirstToken(c, info, func(target *gin.Context) error {
+		chunk := helper.BuildFastFirstTokenChunk(target, info, info.FastFirstToken)
+		data, marshalErr := common.Marshal(chunk)
+		if marshalErr != nil {
+			return marshalErr
+		}
+		return sendStreamDataImmediate(target, info, string(data), info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
+	})
 
 	scannerErr := helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if lastStreamData != "" {

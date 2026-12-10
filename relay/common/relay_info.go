@@ -125,7 +125,14 @@ type RelayInfo struct {
 	// FakeNonStream 表示客户端要的是非流式响应，但网关向上游发起流式请求，
 	// 待上游流结束后把完整结果聚合为单个非流式 JSON 返回客户端。
 	// 该标志只影响上游请求与响应聚合，不改变计费口径。
-	FakeNonStream          bool
+	FakeNonStream bool
+
+	// FastFirstToken 快速首字：chat 流式请求在 0.5~1.4 秒窗口内先向下游吐一个
+	// 思考占位词，为上游真实首字争取时间。nil 表示本渠道未开启或不适用。
+	// 由 relay/helper.PrepareFastFirstToken 在流式 handler 内安装，日志通过
+	// state.Emitted() 判断本次是否真的生效。
+	FastFirstToken *FastFirstTokenState
+
 	IsGeminiBatchEmbedding bool
 	IsPlayground           bool
 	UsePrice               bool

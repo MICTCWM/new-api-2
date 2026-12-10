@@ -1045,6 +1045,8 @@ func writeRelayErrorLog(c *gin.Context, err *types.NewAPIError, relayInfo *relay
 	if frtMs > 0 {
 		other["frt"] = frtMs
 	}
+	// 快速首字：错误日志与消费日志保持同一口径，只有占位词真的写出过才标记。
+	service.AppendFastFirstTokenOther(relayInfo, other)
 	other["error_type"] = err.GetErrorType()
 	other["error_code"] = err.GetErrorCode()
 	other["status_code"] = err.StatusCode

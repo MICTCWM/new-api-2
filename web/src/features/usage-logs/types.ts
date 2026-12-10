@@ -245,6 +245,14 @@ export interface LogOtherData {
   audio_ratio?: number
   audio_completion_ratio?: number
   frt?: number
+  /**
+   * True when this request used the "Fast First Token" feature: a placeholder
+   * thinking word was streamed to the client before the real first token
+   * (reasoning_content) arrived. Absent when the feature was off or did not
+   * fire. `frt` still records the real first-token latency, never the
+   * placeholder timing.
+   */
+  fast_first_token?: boolean
   // Tiered (expression-based) billing fields, set by backend when
   // billing_mode === 'tiered_expr'. expr_b64 is the base64-encoded billing
   // expression; the matched tier and request-rule traces come from the actual

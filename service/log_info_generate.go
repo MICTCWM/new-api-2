@@ -17,6 +17,22 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// AppendFastFirstTokenOther 在使用日志里标记「快速首字」本次真的生效。
+//
+// 只有占位词确实写到了下游才写标记；未开启渠道、窗口内真实首字先到、客户端已断开
+// 等情况都不写，避免把没生效的请求标成使用了该功能。other["frt"] 保持真实首字
+// 耗时不变——占位词不参与首字计时，也不参与计费。
+func AppendFastFirstTokenOther(relayInfo *relaycommon.RelayInfo, other map[string]interface{}) {
+	if relayInfo == nil || other == nil {
+		return
+	}
+	state := relayInfo.FastFirstToken
+	if state == nil || !state.Emitted() {
+		return
+	}
+	other["fast_first_token"] = true
+}
+
 // attachQuotaSaturationToOther nests a quota saturation marker under
 // other.admin_info.quota_saturation. Nesting under admin_info makes it
 // admin-only for free, since model.formatUserLogs strips the whole admin_info
@@ -135,6 +151,7 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	appendBillingInfo(relayInfo, other)
 	appendParamOverrideInfo(relayInfo, other)
 	appendStreamStatus(relayInfo, other)
+	AppendFastFirstTokenOther(relayInfo, other)
 	return other
 }
 

@@ -298,6 +298,7 @@ function MobileStreamTimingField({ log }: { log: UsageLog }) {
         frtMs={other?.frt}
         isStream={log.is_stream}
         indicator='dot'
+        fastFirstToken={other?.fast_first_token === true}
         className='min-w-0 flex-1'
       />
       <StreamTpsCell

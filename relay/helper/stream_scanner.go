@@ -210,6 +210,50 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 
 	dataChan := make(chan string, 10)
 
+	// 快速首字：到点且上游仍无真实首字时，先向下游写一个思考占位词。
+	// 写入与数据帧共用 writeMutex，因此不会与 ping / 数据帧 / 结束帧并发写同一个
+	// ResponseWriter；goroutine 挂在 wg 上，cleanup 的 wg.Wait() 保证 handler 返回
+	// 前它一定已经退出，不会在 gin 回收 context 之后再写。
+	if fastFirstToken := info.FastFirstToken; fastFirstToken != nil {
+		fastFirstToken.SetWriteGuard(func(fn func() error) error {
+			writeMutex.Lock()
+			defer writeMutex.Unlock()
+			ExtendWriteDeadline(c)
+			return fn()
+		})
+		wg.Add(1)
+		gopool.Go(func() {
+			defer func() {
+				if r := recover(); r != nil {
+					logger.LogError(c, fmt.Sprintf("fast first token goroutine panic: %v", r))
+				}
+				wg.Done()
+			}()
+			timer := time.NewTimer(time.Until(fastFirstToken.Deadline()))
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-stopChan:
+				fastFirstToken.MarkSkipped("stream_closed")
+				return
+			case <-ctx.Done():
+				fastFirstToken.MarkSkipped("context_done")
+				return
+			case <-c.Request.Context().Done():
+				fastFirstToken.MarkSkipped("client_gone")
+				return
+			}
+			if err := fastFirstToken.TryEmit(c); err != nil {
+				// 写下游失败通常意味着客户端已断开，按跳过处理，不影响真实链路。
+				logger.LogError(c, "fast first token emit failed: "+err.Error())
+			} else if fastFirstToken.Emitted() {
+				logger.LogDebug(c, fmt.Sprintf("fast first token emitted: word=%q", fastFirstToken.Word()))
+			} else {
+				logger.LogDebug(c, "fast first token skipped: "+fastFirstToken.SkippedReason())
+			}
+		})
+	}
+
 	wg.Add(1)
 	gopool.Go(func() {
 		defer func() {
@@ -276,6 +320,14 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			}
 			if !strings.HasPrefix(data, "[DONE]") {
 				hasContent, hasReasoning := classifyStreamPayload(data)
+				if fastFirstToken := info.FastFirstToken; fastFirstToken != nil {
+					// 尽量复用上游首帧的 id/model/created，让占位帧与真实帧同属一条消息。
+					fastFirstToken.ObserveChatChunk(data)
+					if hasContent || hasReasoning {
+						// 真实首字已到达：此后不再注入占位词。
+						fastFirstToken.MarkRealFirstDelta()
+					}
+				}
 				if hasContent {
 					info.StreamStatus.MarkContentDelta()
 				}

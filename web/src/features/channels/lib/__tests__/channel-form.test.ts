@@ -431,6 +431,97 @@ describe('transformFormDataToUpdatePayload', () => {
     expect(formData.simulated_cache_creation_enabled).toBe(false)
   })
 
+  it('defaults the fast first token toggle to off', () => {
+    expect(CHANNEL_FORM_DEFAULT_VALUES.fast_first_token_enabled).toBe(false)
+  })
+
+  it('round-trips an enabled fast first token toggle from the settings JSON', () => {
+    const channel = {
+      ...CHANNEL_FORM_DEFAULT_VALUES,
+      id: 1,
+      type: 1,
+      status: 1,
+      created_time: 0,
+      test_time: 0,
+      response_time: 0,
+      settings: JSON.stringify({ fast_first_token_enabled: true }),
+      group: 'default',
+      channel_info: {} as Channel['channel_info'],
+    } as unknown as Channel
+
+    const formData = transformChannelToFormDefaults(channel)
+
+    expect(formData.fast_first_token_enabled).toBe(true)
+  })
+
+  it('defaults the fast first token toggle to off when the setting is absent', () => {
+    const channel = {
+      ...CHANNEL_FORM_DEFAULT_VALUES,
+      id: 1,
+      type: 1,
+      status: 1,
+      created_time: 0,
+      test_time: 0,
+      response_time: 0,
+      settings: '{}',
+      group: 'default',
+      channel_info: {} as Channel['channel_info'],
+    } as unknown as Channel
+
+    const formData = transformChannelToFormDefaults(channel)
+
+    expect(formData.fast_first_token_enabled).toBe(false)
+  })
+
+  it('defaults the fast first token toggle to off when the setting is false', () => {
+    const channel = {
+      ...CHANNEL_FORM_DEFAULT_VALUES,
+      id: 1,
+      type: 1,
+      status: 1,
+      created_time: 0,
+      test_time: 0,
+      response_time: 0,
+      settings: JSON.stringify({ fast_first_token_enabled: false }),
+      group: 'default',
+      channel_info: {} as Channel['channel_info'],
+    } as unknown as Channel
+
+    const formData = transformChannelToFormDefaults(channel)
+
+    expect(formData.fast_first_token_enabled).toBe(false)
+  })
+
+  it('persists the fast first token toggle into the settings JSON', () => {
+    const formData = {
+      ...CHANNEL_FORM_DEFAULT_VALUES,
+      fast_first_token_enabled: true,
+    }
+
+    const payload = transformFormDataToUpdatePayload(formData, 1)
+    const settings = JSON.parse(payload.settings as string) as Record<
+      string,
+      unknown
+    >
+
+    expect(settings.fast_first_token_enabled).toBe(true)
+  })
+
+  it('serializes the fast first token toggle as false when off', () => {
+    const formData = {
+      ...CHANNEL_FORM_DEFAULT_VALUES,
+      fast_first_token_enabled: false,
+    }
+
+    const payload = transformFormDataToUpdatePayload(formData, 1)
+    const settings = JSON.parse(payload.settings as string) as Record<
+      string,
+      unknown
+    >
+
+    expect(settings.fast_first_token_enabled).toBe(false)
+  })
+
   it('serializes the TPM limit, buffer, limit mode and 429 rewrite into the settings JSON', () => {
     const formData = {
       ...CHANNEL_FORM_DEFAULT_VALUES,

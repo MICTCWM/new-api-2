@@ -330,6 +330,7 @@ export const channelFormSchema = z
     station_cache_enabled: z.boolean().optional(), // Gateway station cache billing discount
     simulated_cache_creation_enabled: z.boolean().optional(), // Locally simulate upstream cache creation for billing display only
     fake_non_stream_enabled: z.boolean().optional(), // Client gets non-stream JSON while upstream is called with stream=true
+    fast_first_token_enabled: z.boolean().optional(), // Emit a placeholder thinking word downstream early for chat streaming
     video_frame_extraction_enabled: z.boolean().optional(), // Extract Chat/Responses video input into image frames
     disable_protocol_conversion: z.boolean().optional(), // Keep Chat/Responses requests in their original protocol
     // Upstream model update settings (stored in settings JSON)
@@ -612,6 +613,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   station_cache_enabled: false,
   simulated_cache_creation_enabled: false,
   fake_non_stream_enabled: false,
+  fast_first_token_enabled: false,
   video_frame_extraction_enabled: false,
   disable_protocol_conversion: false,
   upstream_model_update_check_enabled: false,
@@ -693,6 +695,7 @@ export function transformChannelToFormDefaults(
   let stationCacheEnabled = false
   let simulatedCacheCreationEnabled = false
   let fakeNonStreamEnabled = false
+  let fastFirstTokenEnabled = false
   let videoFrameExtractionEnabled = false
   let disableProtocolConversion = false
   let upstreamModelUpdateCheckEnabled = false
@@ -760,6 +763,7 @@ export function transformChannelToFormDefaults(
       simulatedCacheCreationEnabled =
         parsed.simulated_cache_creation_enabled === true
       fakeNonStreamEnabled = parsed.fake_non_stream_enabled === true
+      fastFirstTokenEnabled = parsed.fast_first_token_enabled === true
       videoFrameExtractionEnabled =
         parsed.video_frame_extraction_enabled === true
       disableProtocolConversion = parsed.disable_protocol_conversion === true
@@ -846,6 +850,7 @@ export function transformChannelToFormDefaults(
     station_cache_enabled: stationCacheEnabled,
     simulated_cache_creation_enabled: simulatedCacheCreationEnabled,
     fake_non_stream_enabled: fakeNonStreamEnabled,
+    fast_first_token_enabled: fastFirstTokenEnabled,
     video_frame_extraction_enabled: videoFrameExtractionEnabled,
     disable_protocol_conversion: disableProtocolConversion,
     allow_safety_identifier: allowSafetyIdentifier,
@@ -992,6 +997,8 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
     formData.simulated_cache_creation_enabled === true
   settingsObj.fake_non_stream_enabled =
     formData.fake_non_stream_enabled === true
+  settingsObj.fast_first_token_enabled =
+    formData.fast_first_token_enabled === true
   settingsObj.video_frame_extraction_enabled =
     formData.video_frame_extraction_enabled === true
   settingsObj.disable_protocol_conversion =

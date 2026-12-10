@@ -219,6 +219,44 @@ func RewriteStreamChunk(c *gin.Context, data string) ([]ResponseRewriteFrame, bo
 	}
 }
 
+// RewriteStreamChunkImmediate 处理一个必须立即发往下游的 chunk。
+//
+// 与 RewriteStreamChunk 的差别只有一处：它不做「按改写规则回溯匹配」的文本滞留，
+// 因此帧不会被缓冲到后续文本到达才发出。模型名改写、内部字段清理、Command 渠道
+// 隐藏思考的剥离仍然照常执行。只用于「快速首字」占位帧：该帧的全部价值是在上游
+// 首 token 之前到达，进入滞留缓冲就失去意义；调用点此时尚无任何上游文本写入，
+// 缓冲为空，所以不会造成帧序颠倒。
+func RewriteStreamChunkImmediate(c *gin.Context, data string) ([]ResponseRewriteFrame, bool) {
+	if data == "" || !gjson.Valid(data) {
+		return nil, false
+	}
+	owned := false
+	if sanitized, changed := sanitizeInternalResponseFields(data); changed {
+		data = sanitized
+		owned = true
+	}
+	if ShouldHideCommandThinking(c) {
+		if stripped, changed := stripChatThinkingFields(data); changed {
+			data = stripped
+			owned = true
+		}
+	}
+	rewriter := getResponseRewriter(c)
+	if rewriter == nil {
+		if owned {
+			return []ResponseRewriteFrame{{JSON: data, Event: streamChunkEventName(data)}}, true
+		}
+		return nil, false
+	}
+	if rewriter.protocol == types.RelayFormatOpenAI {
+		if rewriter.rewriteModel {
+			data = rewriter.rewriteModelField(data, "model")
+		}
+		return []ResponseRewriteFrame{{JSON: data}}, true
+	}
+	return []ResponseRewriteFrame{{JSON: data, Event: streamChunkEventName(data)}}, true
+}
+
 // FlushResponseRewrite emits any text still held back by the streaming-safe
 // buffer. It is idempotent: once the buffer is empty it returns no frames.
 func FlushResponseRewrite(c *gin.Context) []ResponseRewriteFrame {

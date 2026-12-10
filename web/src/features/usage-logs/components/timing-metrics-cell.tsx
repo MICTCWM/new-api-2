@@ -63,12 +63,21 @@ interface TimingMetricsCellProps {
    * indicator used elsewhere on the mobile card.
    */
   indicator?: 'bar' | 'dot'
+  /**
+   * Whether this request used the Fast First Token feature. When true, the
+   * first-token row is relabeled as the real first token and a small neutral
+   * "Fast First Token" pill is rendered next to the label. The displayed
+   * latency still comes from `frtMs` (the real first-token time).
+   */
+  fastFirstToken?: boolean
 }
 
 export function TimingMetricsCell(props: TimingMetricsCellProps) {
   const { t } = useTranslation()
   const indicator = props.indicator ?? 'bar'
   const showFirstToken = props.isStream
+  const showFastFirstToken =
+    showFirstToken && props.fastFirstToken === true
   const firstTokenSeconds =
     props.frtMs != null && props.frtMs > 0 ? props.frtMs / 1000 : null
   const firstTokenVariant: StatusVariant =
@@ -97,8 +106,13 @@ export function TimingMetricsCell(props: TimingMetricsCellProps) {
             />
           )}
           <span className='text-muted-foreground shrink-0'>
-            {t('First token')}
+            {showFastFirstToken ? t('Real First Token') : t('First token')}
           </span>
+          {showFastFirstToken && (
+            <span className='bg-muted text-muted-foreground shrink-0 rounded px-1 py-0.5 text-[10px] leading-none'>
+              {t('Fast First Token')}
+            </span>
+          )}
           <span className={cn('tabular-nums', textColorMap[firstTokenVariant])}>
             {firstTokenLabel}
           </span>

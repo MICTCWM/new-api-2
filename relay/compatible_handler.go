@@ -110,6 +110,12 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	}
 	adaptor.Init(info)
 
+	// 快速首字：整个请求只抽一次词、只注入一次。首次尝试时装好状态（默认写入器
+	// 覆盖所有上游渠道类型，具体 adaptor 会换上自己的写入器，例如 OpenAI 适配器
+	// 复用 thinking_to_content 的折叠状态机）；重试命中同一状态，占位词已经写过就
+	// 不再重复注入，避免下游思考流里出现两个占位词。
+	helper.PrepareFastFirstToken(c, info, nil)
+
 	passThroughGlobal := model_setting.GetGlobalSettings().PassThroughRequestEnabled
 	if info.RelayMode == relayconstant.RelayModeChatCompletions &&
 		!passThroughGlobal &&

@@ -137,6 +137,43 @@ func writeResponseRewriteFrames(c *gin.Context, frames []service.ResponseRewrite
 	_ = FlushWriter(c)
 }
 
+// StringDataImmediate 写出一个必须立即到达下游的 SSE 数据帧。
+//
+// 与 StringData 的区别只在于出站改写：它跳过「按改写规则回溯匹配」的文本滞留
+// 缓冲（service.RewriteStreamChunk 的 thinking/content buffer），但仍执行模型名
+// 改写、内部字段清理与隐藏思考剥离。仅用于「快速首字」占位帧——它的全部价值就是
+// 在上游首 token 之前到达，若被滞留缓冲扣住就失去意义；调用点此时还没有任何上游
+// 文本写入，缓冲为空，因此不会造成帧序颠倒。
+func StringDataImmediate(c *gin.Context, str string) error {
+	if c == nil || c.Writer == nil {
+		return errors.New("context or writer is nil")
+	}
+
+	if requestContextDone(c) {
+		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
+	}
+
+	if frames, handled := service.RewriteStreamChunkImmediate(c, str); handled {
+		writeResponseRewriteFrames(c, frames)
+		return nil
+	}
+
+	c.Render(-1, common.CustomEvent{Data: "data: " + str})
+	return FlushWriter(c)
+}
+
+// ObjectDataImmediate 是 StringDataImmediate 的对象版本。
+func ObjectDataImmediate(c *gin.Context, object interface{}) error {
+	if object == nil {
+		return errors.New("object is nil")
+	}
+	jsonData, err := common.Marshal(object)
+	if err != nil {
+		return fmt.Errorf("error marshalling object: %w", err)
+	}
+	return StringDataImmediate(c, string(jsonData))
+}
+
 func PingData(c *gin.Context) error {
 	if c == nil || c.Writer == nil {
 		return errors.New("context or writer is nil")

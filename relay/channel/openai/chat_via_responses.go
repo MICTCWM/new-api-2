@@ -285,6 +285,12 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 	}
 
+	// 快速首字：chat 客户端 + Responses 上游的流式路径同样适用。此路径不经过
+	// sendStreamData，直接写一个标准 chat chunk 即可与后续转换帧衔接。
+	helper.PrepareFastFirstToken(c, info, func(target *gin.Context) error {
+		return helper.ObjectDataImmediate(target, helper.BuildFastFirstTokenChunk(target, info, info.FastFirstToken))
+	})
+
 	scannerErr := helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if streamErr != nil {
 			sr.Stop(streamErr)

@@ -3980,6 +3980,30 @@ export function ChannelMutateDrawer({
                               </FormItem>
                             )}
                           />
+                          <FormField
+                            control={form.control}
+                            name='fast_first_token_enabled'
+                            render={({ field }) => (
+                              <FormItem className='flex items-center justify-between px-4 py-3'>
+                                <div className='space-y-0.5'>
+                                  <FormLabel>
+                                    {t('Fast First Token')}
+                                  </FormLabel>
+                                  <FormDescription>
+                                    {t(
+                                      'Returns a placeholder thinking word downstream within 0.5-1.4s so the upstream real first token has time to arrive. Chat streaming only.'
+                                    )}
+                                  </FormDescription>
+                                </div>
+                                <FormControl>
+                                  <Switch
+                                    checked={field.value}
+                                    onCheckedChange={field.onChange}
+                                  />
+                                </FormControl>
+                              </FormItem>
+                            )}
+                          />
                         </div>
                       </fieldset>
                     </div>

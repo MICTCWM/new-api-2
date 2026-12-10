@@ -5789,6 +5789,9 @@
     "{{count}} nodes": "{{count}} nodes",
     "{{count}} bindable": "{{count}} bindable",
     "{{count}} rules": "{{count}} rules",
-    "{{count}} channels": "{{count}} channels"
+    "{{count}} channels": "{{count}} channels",
+    "Fast First Token": "Fast First Token",
+    "Returns a placeholder thinking word downstream within 0.5-1.4s so the upstream real first token has time to arrive. Chat streaming only.": "Returns a placeholder thinking word downstream within 0.5-1.4s so the upstream real first token has time to arrive. Chat streaming only.",
+    "Real First Token": "Real First Token"
   }
 }

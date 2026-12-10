@@ -113,6 +113,9 @@ export interface ChannelOtherSettings {
   station_cache_enabled?: boolean
   simulated_cache_creation_enabled?: boolean
   fake_non_stream_enabled?: boolean
+  // Gateway emits a placeholder thinking word downstream within 0.5-1.4s so the
+  // upstream real first token has time to arrive; chat streaming only.
+  fast_first_token_enabled?: boolean
   video_frame_extraction_enabled?: boolean
   disable_protocol_conversion?: boolean
   upstream_model_update_check_enabled?: boolean
