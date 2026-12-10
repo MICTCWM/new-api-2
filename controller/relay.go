@@ -661,7 +661,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			newAPIError = maskOpencodeExhaustedError(newAPIError)
 			break
 		}
-		if !shouldRetry(c, newAPIError, maxAttempts-attempt-1) {
+		if !shouldRetry(c, newAPIError, maxAttempts-attempt-1) &&
+			!shouldRetryAfterFastFirstToken(c, relayInfo, newAPIError, maxAttempts-attempt-1) {
 			break
 		}
 	}
@@ -935,6 +936,45 @@ func shouldAttributeCommandGoFailure(c *gin.Context, err *types.NewAPIError) boo
 	}
 	if c.Request != nil && c.Request.Context().Err() != nil {
 		return false
+	}
+	return true
+}
+
+// shouldRetryAfterFastFirstToken 判定「占位首字已经写出」之后的这次失败是否还要继续
+// 重试 / 兜底。
+//
+// 占位词是网关自己写出去的，上游这一次一个字都没产出，所以「流已经提交 200」绝不能
+// 成为停止兜底的理由：换一个渠道完全可能成功，真实首字照常拼接在同一个流里，客户端
+// 看到的是「占位词 + 真实思考 + 正文」。只有在所有候选渠道 / 重试都失败之后，才由最终
+// 错误处理发流内 error 事件 + [DONE] 收尾。
+//
+// 与 shouldRetry 的差别只有两点：不受「流已提交」带来的 skip-retry 影响；504 / 524
+// 这类只表示「本次尝试没有可用输出」的状态码，在占位词已发出时仍然换渠道重试。
+func shouldRetryAfterFastFirstToken(c *gin.Context, info *relaycommon.RelayInfo, openaiErr *types.NewAPIError, retryTimes int) bool {
+	if info == nil || info.FastFirstToken == nil || !info.FastFirstToken.Emitted() {
+		return false
+	}
+	if openaiErr == nil || retryTimes <= 0 {
+		return false
+	}
+	if c.Request != nil && c.Request.Context().Err() != nil {
+		return false
+	}
+	if _, ok := c.Get("specific_channel_id"); ok {
+		return false
+	}
+	code := openaiErr.StatusCode
+	if code >= 200 && code < 300 {
+		return false
+	}
+	if operation_setting.IsAlwaysSkipRetryCode(openaiErr.GetErrorCode()) {
+		return false
+	}
+	if operation_setting.IsAlwaysSkipRetryStatusCode(code) {
+		return true
+	}
+	if code >= 100 && code <= 599 {
+		return operation_setting.ShouldRetryByStatusCode(code)
 	}
 	return true
 }

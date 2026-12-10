@@ -421,6 +421,14 @@ func emptyStreamResponseError(c *gin.Context, info *relaycommon.RelayInfo) *type
 
 	info.StreamStatus.MarkEmptyResponse()
 	if c != nil && c.Writer != nil && c.Writer.Written() {
+		// 「快速首字」占位词已经写出时，下游收到的字节只有本网关自己的占位帧，
+		// 上游这一次一个字都没产出。这属于「本次尝试失败」，不是「请求已经结束」：
+		// 必须继续走同渠道重试与兜底渠道，下一个渠道完全可能成功。
+		// 因此这里既不写流内错误、也不标记 skip-retry，交给 relay 循环决定；
+		// 只有所有候选渠道都失败后，才由最终错误处理收尾（error 事件 + [DONE]）。
+		if info.FastFirstToken != nil && info.FastFirstToken.Emitted() {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeEmptyResponse, statusCode)
+		}
 		writeEmptyStreamSSEError(c, info, statusCode, err)
 		return types.NewErrorWithStatusCode(
 			err,
