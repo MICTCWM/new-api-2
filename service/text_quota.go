@@ -454,6 +454,16 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	}
 	summary := calculateTextQuotaSummary(ctx, relayInfo, billingUsage)
 
+	// 只统计上游/已计费 usage，跳过本地估算（local_count_tokens）。
+	if originUsage != nil && !common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens) {
+		dailyPromptTokens := summary.PromptTokens
+		if summary.IsClaudeUsageSemantic {
+			// Claude 语义 input_tokens 不含缓存读取/写入，分母需补上这两部分。
+			dailyPromptTokens += summary.CacheTokens + summary.CacheCreationTokens
+		}
+		observeUserDailyUsage(relayInfo.UserId, dailyPromptTokens, summary.CacheTokens, summary.CompletionTokens)
+	}
+
 	var tieredResult *billingexpr.TieredResult
 	tieredBillingApplied := false
 	if originUsage != nil {

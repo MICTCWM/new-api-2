@@ -247,7 +247,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		// Only return quota if downstream failed and quota was actually pre-consumed
 		if newAPIError != nil {
 			newAPIError = service.NormalizeViolationFeeError(newAPIError)
-			if relayInfo.Billing != nil {
+			// 流中断按当天平均用量估算计费；计费成功后会话已结算，不能再退款。
+			if !service.ChargeStreamInterruptBillingIfNeeded(c, relayInfo, newAPIError) && relayInfo.Billing != nil {
 				relayInfo.Billing.Refund(c)
 			}
 			service.ChargeViolationFeeIfNeeded(c, relayInfo, newAPIError)
@@ -514,6 +515,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		// request body, billing and logs are untouched.
 		service.InstallResponseRewriter(c, relayInfo)
 
+		// 每次 attempt 使用独立的流状态，避免上一次尝试的残留内容影响本 attempt 的中断判定。
+		relayInfo.StreamStatus = nil
+
 		switch relayFormat {
 		case types.RelayFormatOpenAIRealtime:
 			newAPIError = relay.WssHelper(c, relayInfo)
@@ -526,6 +530,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 
 		if newAPIError != nil {
+			// 记录本次尝试是否真的产出过流式内容，供最终失败时按估算计费。
+			service.CaptureStreamInterruptForBilling(relayInfo)
 			newAPIError = applyNonStreamTimeoutError(relayInfo, newAPIError)
 		}
 

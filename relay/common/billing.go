@@ -21,4 +21,7 @@ type BillingSettler interface {
 
 	// Reserve 将预扣额度补到目标值；若目标值不高于当前预扣额度则不做任何事。
 	Reserve(targetQuota int) error
+
+	// IsSettled 返回会话是否已完成结算；已结算的会话不能再退款或重复计费。
+	IsSettled() bool
 }

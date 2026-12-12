@@ -145,6 +145,13 @@ func (s *BillingSession) needsRefundLocked() bool {
 	return false
 }
 
+// IsSettled 返回会话是否已完成结算。
+func (s *BillingSession) IsSettled() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.settled
+}
+
 // GetPreConsumedQuota 返回实际预扣的额度。
 func (s *BillingSession) GetPreConsumedQuota() int {
 	return s.preConsumedQuota

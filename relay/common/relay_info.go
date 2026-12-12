@@ -232,6 +232,10 @@ type RelayInfo struct {
 
 	StreamStatus *StreamStatus
 
+	// StreamInterrupt 记录一次已产出内容的流式尝试，供最终错误时按估算计费。
+	// 仅 CaptureStreamInterruptForBilling 写入，重试时保留最近一次已产出内容的尝试。
+	StreamInterrupt *StreamInterruptSnapshot
+
 	// convOptions caches the converter settings snapshot (see ConvOptions).
 	convOptions *convmeta.Options
 
@@ -254,6 +258,17 @@ type RelayInfo struct {
 	*ResponsesUsageInfo
 	*ChannelMeta
 	*TaskRelayInfo
+}
+
+// StreamInterruptSnapshot 记录一次已产出内容的流式尝试，供最终错误时按估算计费。
+// PriceData / TieredBillingSnapshot / ChannelId 取该次尝试的快照，避免被后续重试覆盖。
+type StreamInterruptSnapshot struct {
+	InputTokens              int
+	ChannelId                int
+	ChannelTPMReservedTokens int64
+	RelayFormat              types.RelayFormat
+	PriceData                hosttypes.PriceData
+	TieredBillingSnapshot    *billingexpr.BillingSnapshot
 }
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
