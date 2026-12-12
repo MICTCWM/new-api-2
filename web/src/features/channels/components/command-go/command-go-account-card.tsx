@@ -16,18 +16,25 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Loader2, RefreshCw } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { Eye, EyeOff, Loader2, RefreshCw } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
+import { CopyButton } from '@/components/copy-button'
 import { DISABLED_ROW_MOBILE } from '@/components/data-table'
 import { QuotaRing } from '@/components/quota-ring'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import {
+  SecureVerificationDialog,
+  useSecureVerification,
+} from '@/features/auth/secure-verification'
 import { toIntlLocale } from '@/i18n/languages'
 import { cn } from '@/lib/utils'
 
+import { getCommandGoAccountKey } from '../../api'
 import {
   commandGoQuotaRingValues,
   formatLastActivity,
@@ -37,10 +44,12 @@ import {
 import type { CommandGoAccount } from '../../types'
 
 interface CommandGoAccountCardProps {
+  channelId: number
   account: CommandGoAccount
   selected: boolean
   refreshing: boolean
   refreshDisabled?: boolean
+  canRevealKey?: boolean
   onSelectedChange: (checked: boolean) => void
   onRefresh: () => void
 }
@@ -54,6 +63,67 @@ export function CommandGoAccountCard(props: CommandGoAccountCardProps) {
   const account = props.account
   const statusConfig = getCommandGoStatusConfig(account.status)
   const isNoQuota = account.status === 'no_quota'
+  const [revealedKey, setRevealedKey] = useState<string | null>(null)
+  const [revealing, setRevealing] = useState(false)
+  const {
+    open: verificationOpen,
+    methods: verificationMethods,
+    state: verificationState,
+    executeVerification,
+    withVerification,
+    cancel: cancelVerification,
+    setCode: setVerificationCode,
+    switchMethod: switchVerificationMethod,
+  } = useSecureVerification()
+
+  const fetchAccountKey = useCallback(
+    async (proofToken?: string) => {
+      setRevealing(true)
+      try {
+        const res = await getCommandGoAccountKey(
+          props.channelId,
+          account.id,
+          proofToken
+        )
+        if (!res.success || !res.data?.key) {
+          throw new Error(res.message || t('Failed to fetch account key'))
+        }
+        setRevealedKey(res.data.key)
+      } finally {
+        setRevealing(false)
+      }
+    },
+    [props.channelId, account.id, t]
+  )
+
+  const renderKeyIcon = () => {
+    if (revealing) {
+      return <Loader2 className='size-3.5 animate-spin' />
+    }
+    if (revealedKey) {
+      return <EyeOff className='size-3.5' />
+    }
+    return <Eye className='size-3.5' />
+  }
+
+  const handleToggleKey = useCallback(() => {
+    if (revealedKey) {
+      setRevealedKey(null)
+      return
+    }
+    void withVerification(fetchAccountKey, {
+      scope: 'channel.key.read',
+      preferredMethod: 'passkey',
+      title: t('Verify to view account key'),
+      description: t(
+        'Use Passkey or 2FA to confirm your identity before revealing this account key.'
+      ),
+    }).catch((error) => {
+      if (error instanceof Error) {
+        toast.error(error.message)
+      }
+    })
+  }, [revealedKey, withVerification, fetchAccountKey, t])
 
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), COUNTDOWN_TICK_MS)
@@ -100,8 +170,38 @@ export function CommandGoAccountCard(props: CommandGoAccountCardProps) {
                 copyable={false}
               />
             </div>
-            <div className='text-muted-foreground mt-1 font-mono text-xs'>
-              {account.key_mask}
+            <div className='mt-1 flex min-w-0 items-center gap-1'>
+              <span
+                className={cn(
+                  'min-w-0 font-mono text-xs break-all',
+                  revealedKey ? 'text-foreground' : 'text-muted-foreground'
+                )}
+              >
+                {revealedKey ?? account.key_mask}
+              </span>
+              {props.canRevealKey && (
+                <Button
+                  variant='ghost'
+                  size='icon-sm'
+                  className='size-6 shrink-0'
+                  onClick={handleToggleKey}
+                  disabled={revealing}
+                  aria-label={
+                    revealedKey ? t('Hide account key') : t('Show account key')
+                  }
+                >
+                  {renderKeyIcon()}
+                </Button>
+              )}
+              {revealedKey && (
+                <CopyButton
+                  value={revealedKey}
+                  size='icon'
+                  className='size-6 shrink-0'
+                  iconClassName='size-3.5'
+                  tooltip={t('Copy account key')}
+                />
+              )}
             </div>
             {account.last_error && (
               <div className='text-destructive mt-1 line-clamp-2 text-xs'>
@@ -164,6 +264,21 @@ export function CommandGoAccountCard(props: CommandGoAccountCardProps) {
           resetText={windowResetText(account.windows.monthly.reset_at)}
         />
       </div>
+
+      <SecureVerificationDialog
+        open={verificationOpen}
+        onOpenChange={(open) => {
+          if (!open) cancelVerification()
+        }}
+        methods={verificationMethods}
+        state={verificationState}
+        onVerify={async (method, code) => {
+          await executeVerification(method, code)
+        }}
+        onCancel={cancelVerification}
+        onCodeChange={setVerificationCode}
+        onMethodChange={switchVerificationMethod}
+      />
     </div>
   )
 }

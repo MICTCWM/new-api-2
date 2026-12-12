@@ -29,6 +29,16 @@ func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 		controller.GetChannelKey,
 	)
 
+	// Pool-account keys are the same secret class as the channel key, so they
+	// follow the identical root + step-up verification contract.
+	channelRoute.POST("/:id/commandgo/accounts/:accountId/key",
+		middleware.RootAuth(),
+		middleware.CriticalRateLimit(),
+		middleware.DisableCache(),
+		middleware.SecureVerificationRequired(),
+		controller.GetCommandGoAccountKey,
+	)
+
 	for _, route := range channelPermissionRoutes {
 		channelRoute.Handle(route.method, route.path,
 			middleware.RequirePermission(route.permission),

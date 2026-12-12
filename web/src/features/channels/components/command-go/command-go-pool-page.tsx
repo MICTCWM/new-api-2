@@ -42,6 +42,7 @@ import {
   ADMIN_PERMISSION_RESOURCES,
   hasPermission,
 } from '@/lib/admin-permissions'
+import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -84,6 +85,9 @@ export function CommandGoPoolPage(props: {
     ADMIN_PERMISSION_RESOURCES.CHANNEL,
     ADMIN_PERMISSION_ACTIONS.OPERATE
   )
+  // Full keys are backend-restricted to root; hide the affordance for everyone
+  // else instead of letting them trip a 403.
+  const canRevealKey = currentUser?.role === ROLE.SUPER_ADMIN
 
   const [importOpen, setImportOpen] = useState(false)
   const [selectedIds, setSelectedIds] = useState<number[]>([])
@@ -469,6 +473,7 @@ export function CommandGoPoolPage(props: {
                   {accounts.map((account) => (
                     <CommandGoAccountCard
                       key={account.id}
+                      channelId={channelId}
                       account={account}
                       selected={selected.includes(account.id)}
                       refreshing={
@@ -476,6 +481,7 @@ export function CommandGoPoolPage(props: {
                         refreshAccountMutation.variables === account.id
                       }
                       refreshDisabled={!canOperate || refreshBusy}
+                      canRevealKey={canRevealKey}
                       onSelectedChange={(checked) =>
                         toggleSelected(account.id, checked)
                       }

@@ -4,6 +4,7 @@
 package controller
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -27,6 +28,7 @@ func setupCommandGoControllerTestDB(t *testing.T) {
 	previousDB := model.DB
 	previousType := common.MainDatabaseType()
 	previousCache := common.MemoryCacheEnabled
+	previousRedis := common.RedisEnabled
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
 	sqlDB, err := db.DB()
@@ -36,10 +38,14 @@ func setupCommandGoControllerTestDB(t *testing.T) {
 	model.DB = db
 	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
 	common.MemoryCacheEnabled = false
+	// Audit logging resolves the operator name through the user cache first;
+	// without a live Redis client that path dereferences a nil conn.
+	common.RedisEnabled = false
 	t.Cleanup(func() {
 		model.DB = previousDB
 		common.SetMainDatabaseType(previousType)
 		common.MemoryCacheEnabled = previousCache
+		common.RedisEnabled = previousRedis
 	})
 }
 
@@ -463,4 +469,63 @@ func TestSetCommandChannelUsageOverrideRefusesPooledCommandChannel(t *testing.T)
 	var stored model.CommandChannelUsage
 	require.NoError(t, model.DB.Where("channel_id = ?", 7606).First(&stored).Error)
 	assert.Equal(t, int64(500000), stored.FiveHourUsed)
+}
+
+func TestGetCommandGoAccountKeyReturnsFullKey(t *testing.T) {
+	setupCommandGoControllerTestDB(t)
+	createCommandGoControllerTestChannel(t, 7801, constant.ChannelTypeCommandGo)
+	account := &model.CommandGoAccount{
+		ChannelId: 7801, Name: "alpha", ApiKey: "user_fullkey0123456789",
+	}
+	require.NoError(t, model.DB.Create(account).Error)
+
+	accountID := strconv.Itoa(int(account.Id))
+	ctx, recorder := newCommandGoHandlerContext(t, http.MethodPost,
+		"/channel/7801/commandgo/accounts/"+accountID+"/key", "",
+		gin.Params{{Key: "id", Value: "7801"}, {Key: "accountId", Value: accountID}})
+	GetCommandGoAccountKey(ctx)
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	var body struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Key string `json:"key"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &body))
+	assert.True(t, body.Success)
+	assert.Equal(t, "user_fullkey0123456789", body.Data.Key)
+}
+
+func TestGetCommandGoAccountKeyScopesToChannel(t *testing.T) {
+	setupCommandGoControllerTestDB(t)
+	createCommandGoControllerTestChannel(t, 7802, constant.ChannelTypeCommandGo)
+	createCommandGoControllerTestChannel(t, 7803, constant.ChannelTypeCommandGo)
+	foreign := &model.CommandGoAccount{
+		ChannelId: 7803, Name: "foreign", ApiKey: "user_foreign0123456789",
+	}
+	require.NoError(t, model.DB.Create(foreign).Error)
+
+	// Asking channel 7802 for an account that belongs to 7803 must not leak it.
+	accountID := strconv.Itoa(int(foreign.Id))
+	ctx, recorder := newCommandGoHandlerContext(t, http.MethodPost,
+		"/channel/7802/commandgo/accounts/"+accountID+"/key", "",
+		gin.Params{{Key: "id", Value: "7802"}, {Key: "accountId", Value: accountID}})
+	GetCommandGoAccountKey(ctx)
+
+	assert.Equal(t, http.StatusNotFound, recorder.Code)
+	assert.NotContains(t, recorder.Body.String(), "user_foreign0123456789")
+}
+
+func TestGetCommandGoAccountKeyRejectsNonPoolChannel(t *testing.T) {
+	setupCommandGoControllerTestDB(t)
+	createCommandGoControllerTestChannel(t, 7804, constant.ChannelTypeOpenAI)
+
+	ctx, recorder := newCommandGoHandlerContext(t, http.MethodPost,
+		"/channel/7804/commandgo/accounts/1/key", "",
+		gin.Params{{Key: "id", Value: "7804"}, {Key: "accountId", Value: "1"}})
+	GetCommandGoAccountKey(ctx)
+
+	assert.Equal(t, http.StatusBadRequest, recorder.Code)
+	assert.NotContains(t, recorder.Body.String(), `"key"`)
 }

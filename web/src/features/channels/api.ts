@@ -30,6 +30,7 @@ import type {
   ChannelTestResponse,
   CodeProviderUsageOverrideRequest,
   CodeProviderSessionUsageResponse,
+  CommandGoAccountKeyResponse,
   CommandGoAccountsResponse,
   CommandGoDeleteAccountsParams,
   CommandGoDeleteAccountsResponse,
@@ -491,6 +492,25 @@ export async function getCommandGoAccounts(
   const res = await api.get(
     `/api/channel/${channelId}/commandgo/accounts`,
     channelActionConfig({ disableDuplicate: true })
+  )
+  return res.data
+}
+
+/**
+ * Reveal a single pool account's full upstream key. Backend is root-only and
+ * gated by the same step-up verification scope as the channel key.
+ */
+export async function getCommandGoAccountKey(
+  channelId: number,
+  accountId: number,
+  proofToken?: string
+): Promise<CommandGoAccountKeyResponse> {
+  const res = await api.post(
+    `/api/channel/${channelId}/commandgo/accounts/${accountId}/key`,
+    undefined,
+    channelActionConfig({
+      headers: proofToken ? { 'X-Security-Proof': proofToken } : undefined,
+    })
   )
   return res.data
 }

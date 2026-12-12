@@ -4,6 +4,7 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // Command Go 渠道账号池管理接口。
@@ -199,6 +201,43 @@ func ListCommandGoAccounts(c *gin.Context) {
 		"accounts": dtos,
 		"summary":  summary,
 	})
+}
+
+// GetCommandGoAccountKey POST /channel/:id/commandgo/accounts/:accountId/key
+//
+// Returns one pool account's full upstream key. The pool key is the same class
+// of secret as Channel.Key, so the route sits behind RootAuth and
+// SecureVerificationRequired exactly like the channel key endpoint, and every
+// disclosure is audited. The account lookup is scoped to the channel id, so a
+// key from another channel can never be read through this path.
+func GetCommandGoAccountKey(c *gin.Context) {
+	channel, ok := resolveCommandGoChannel(c)
+	if !ok {
+		return
+	}
+	accountID, err := strconv.ParseUint(c.Param("accountId"), 10, 64)
+	if err != nil || accountID == 0 {
+		commandGoBadRequest(c, fmt.Sprintf("invalid account id: %s", c.Param("accountId")))
+		return
+	}
+	account, err := model.GetCommandGoAccount(channel.Id, uint(accountID))
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			c.JSON(http.StatusNotFound, gin.H{
+				"success": false,
+				"message": fmt.Sprintf("account #%d not found in channel #%d", accountID, channel.Id),
+			})
+			return
+		}
+		common.ApiError(c, err)
+		return
+	}
+	recordManageAudit(c, "channel.commandgo_account.key_view", map[string]interface{}{
+		"channel_id":   channel.Id,
+		"account_id":   account.Id,
+		"account_name": account.Name,
+	})
+	common.ApiSuccess(c, gin.H{"key": account.ApiKey})
 }
 
 // ImportCommandGoAccounts POST /channel/:id/commandgo/accounts/import

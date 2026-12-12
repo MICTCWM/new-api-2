@@ -304,6 +304,14 @@ export interface CommandGoAccountsResponse {
   }
 }
 
+export interface CommandGoAccountKeyResponse {
+  success: boolean
+  message?: string
+  data?: {
+    key: string
+  }
+}
+
 export interface CommandGoAccountRef {
   id: number
   name: string
