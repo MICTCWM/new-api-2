@@ -8,6 +8,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -215,6 +216,11 @@ func TestApplyUpstreamMshCacheToClaudeUsage(t *testing.T) {
 }
 
 func TestIOCopyBytesGracefullyMergesMshExposeHeaders(t *testing.T) {
+	setting := operation_setting.GetFingerprintSanitizeSetting()
+	previous := *setting
+	t.Cleanup(func() { *setting = previous })
+	setting.Enabled = false
+
 	c, recorder := newMshTestContext()
 	resp := &http.Response{
 		StatusCode: http.StatusOK,
@@ -228,5 +234,32 @@ func TestIOCopyBytesGracefullyMergesMshExposeHeaders(t *testing.T) {
 
 	assert.Equal(t, "3584", recorder.Header().Get(MshCacheWrite1hHeader))
 	assert.Contains(t, recorder.Header().Get("Access-Control-Expose-Headers"), "Msh-Trace-Mode")
+	assert.Equal(t, "application/json", recorder.Header().Get("Content-Type"))
+}
+
+func TestIOCopyBytesGracefullyDropsFingerprintHeaders(t *testing.T) {
+	setting := operation_setting.GetFingerprintSanitizeSetting()
+	previous := *setting
+	t.Cleanup(func() { *setting = previous })
+	setting.Enabled = true
+	setting.HeaderWhitelist = true
+
+	c, recorder := newMshTestContext()
+	resp := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+	}
+	resp.Header.Set(MshCacheWrite1hHeader, "3584")
+	resp.Header.Set("Access-Control-Expose-Headers", "Msh-Trace-Mode")
+	resp.Header.Set("X-New-Api-Version", "v1.0.0-rc.129")
+	resp.Header.Set("X-Trace-Id", "trace-123")
+	resp.Header.Set("Content-Type", "application/json")
+
+	IOCopyBytesGracefully(c, resp, []byte(`{"ok":true}`))
+
+	assert.Empty(t, recorder.Header().Get(MshCacheWrite1hHeader))
+	assert.Empty(t, recorder.Header().Get("Access-Control-Expose-Headers"))
+	assert.Empty(t, recorder.Header().Get("X-New-Api-Version"))
+	assert.Empty(t, recorder.Header().Get("X-Trace-Id"))
 	assert.Equal(t, "application/json", recorder.Header().Get("Content-Type"))
 }

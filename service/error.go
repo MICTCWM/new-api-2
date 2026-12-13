@@ -16,6 +16,8 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+
+	"github.com/gin-gonic/gin"
 )
 
 func MidjourneyErrorWrapper(code int, desc string) *taskdto.MidjourneyResponse {
@@ -85,15 +87,42 @@ func ClaudeErrorWrapperLocal(err error, code string, statusCode int) *dto.Claude
 }
 
 func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
+	return relayErrorHandlerWithContext(ctx, resp, showBodyWhenFail, nil)
+}
+
+// RelayErrorHandlerCtx is RelayErrorHandler with the gin context attached. It
+// keeps the untouched upstream body/headers on the returned error so the exit
+// layer can persist them in the admin-only payload table.
+func RelayErrorHandlerCtx(c *gin.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
+	if c == nil {
+		return RelayErrorHandler(context.Background(), resp, showBodyWhenFail)
+	}
+	return relayErrorHandlerWithContext(c.Request.Context(), resp, showBodyWhenFail, c)
+}
+
+func relayErrorHandlerWithContext(ctx context.Context, resp *http.Response, showBodyWhenFail bool, c *gin.Context) (newApiErr *types.NewAPIError) {
 	newApiErr = types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
 
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
+		CloseResponseBodyGracefully(resp)
 		return
 	}
 	CloseResponseBodyGracefully(resp)
-	var errResponse dto.GeneralErrorResponse
 	responseBodyText := string(responseBody)
+	retryAfter := ""
+	if resp != nil {
+		retryAfter = strings.TrimSpace(resp.Header.Get("Retry-After"))
+	}
+	defer func() {
+		if newApiErr == nil {
+			return
+		}
+		newApiErr.RetryAfter = retryAfter
+		newApiErr.UpstreamRaw = BuildUpstreamRawSnapshot(resp, responseBody, retryAfter)
+	}()
+
+	var errResponse dto.GeneralErrorResponse
 	responseBodyPreview := common.LocalLogPreview(responseBodyText)
 	buildErrWithBody := func(message string) error {
 		if message == "" {

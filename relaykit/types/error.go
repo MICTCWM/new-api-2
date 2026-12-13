@@ -105,6 +105,14 @@ type NewAPIError struct {
 	// upstream 429 so retries and error normalization cannot lose its origin.
 	RewriteUpstream429 bool
 	Metadata           json.RawMessage
+	// UpstreamRaw keeps the untouched upstream body and headers for admin-only
+	// diagnosis. It is never serialized to clients.
+	UpstreamRaw *UpstreamRawSnapshot
+	// RetryAfter mirrors the upstream Retry-After header, if any.
+	RetryAfter string
+	// PublicError caches the sanitized classification computed at the exit
+	// layer. It never carries upstream text.
+	PublicError *ClientError
 }
 
 // Unwrap enables errors.Is / errors.As to work with NewAPIError by exposing the underlying error.

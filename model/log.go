@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	relaytypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -202,6 +203,8 @@ func assignDisplayLogIds(logs []*Log, startIdx int) {
 func formatUserLogs(logs []*Log, startIdx int) {
 	for i := range logs {
 		logs[i].ChannelName = ""
+		// Upstream request ids are admin-only diagnostics.
+		logs[i].UpstreamRequestId = ""
 		var otherMap map[string]interface{}
 		otherMap, _ = common.StrToMap(logs[i].Other)
 		if otherMap != nil {
@@ -209,8 +212,12 @@ func formatUserLogs(logs []*Log, startIdx int) {
 			delete(otherMap, "admin_info")
 			// Remove operation-audit details (operator/route info), admin-only.
 			delete(otherMap, "audit_info")
-			// delete(otherMap, "reject_reason")
-			// delete(otherMap, "stream_status")
+			// Remove vendor-facing error metadata; it now lives in log_payloads.
+			delete(otherMap, "error_code")
+			delete(otherMap, "error_type")
+			delete(otherMap, "channel_id")
+			delete(otherMap, "channel_name")
+			delete(otherMap, "channel_type")
 		}
 		logs[i].Other = common.MapToJsonStr(otherMap)
 	}
@@ -372,6 +379,11 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 	requestId := c.GetString(common.RequestIdKey)
 	upstreamRequestId := c.GetString(common.UpstreamRequestIdKey)
 	useTimeSeconds = applyLogTimingDisplayOptimization(group, other, useTimeSeconds, isStream)
+	var rawPayload *relaytypes.UpstreamRawSnapshot
+	if rawValue, ok := other[RawPayloadOtherKey]; ok {
+		rawPayload, _ = rawValue.(*relaytypes.UpstreamRawSnapshot)
+		delete(other, RawPayloadOtherKey)
+	}
 	otherStr := common.MapToJsonStr(other)
 	// 判断是否需要记录 IP
 	needRecordIp := false
@@ -409,6 +421,12 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 	err := createLog(log)
 	if err != nil {
 		logger.LogError(c, "failed to record log: "+err.Error())
+		return
+	}
+	if rawPayload != nil {
+		if payloadErr := SaveLogPayload(log.RequestId, log.Id, rawPayload); payloadErr != nil {
+			logger.LogError(c, "failed to record log payload: "+payloadErr.Error())
+		}
 	}
 }
 

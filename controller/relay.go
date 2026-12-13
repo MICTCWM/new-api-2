@@ -132,15 +132,21 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			logger.LogError(c, fmt.Sprintf("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
 			// 最终返回给下游的错误必须落使用日志，不依赖 ERROR_LOG_ENABLED。
 			recordFinalRelayErrorLog(c, newAPIError, relayInfo)
-			if newAPIError.Error() == constant.OpencodeUpstreamExhaustedMessage {
-				// Keep the public exhaustion message exact; request IDs remain in logs.
-				newAPIError.SetMessage(constant.OpencodeUpstreamExhaustedMessage)
-			} else if newAPIError.RewriteUpstream429 {
-				// Keep the upstream 429 status and replace its body with the
-				// selected channel's configured public message.
-				newAPIError.SetMessage(constant.ChannelUpstream429RewriteMessage)
-			} else {
-				newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
+
+			sanitizeErrorBody := service.FingerprintErrorBodyEnabled() &&
+				service.FingerprintSanitizeApplies(c) &&
+				relayFormat != types.RelayFormatOpenAIRealtime
+			if !sanitizeErrorBody {
+				if newAPIError.Error() == constant.OpencodeUpstreamExhaustedMessage {
+					// Keep the public exhaustion message exact; request IDs remain in logs.
+					newAPIError.SetMessage(constant.OpencodeUpstreamExhaustedMessage)
+				} else if newAPIError.RewriteUpstream429 {
+					// Keep the upstream 429 status and replace its body with the
+					// selected channel's configured public message.
+					newAPIError.SetMessage(constant.ChannelUpstream429RewriteMessage)
+				} else {
+					newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
+				}
 			}
 
 			if c.Writer != nil && c.Writer.Written() {
@@ -153,6 +159,23 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				// A streaming handler may have already committed a 200 response
 				// (or written an SSE error event). Never append a JSON error body
 				// after SSE bytes; the handler owns the downstream protocol.
+				return
+			}
+
+			if sanitizeErrorBody {
+				clientError := service.BuildClientError(c, newAPIError)
+				service.PurgeFingerprintResponseHeaders(c.Writer.Header())
+				switch relayFormat {
+				case types.RelayFormatClaude:
+					c.JSON(clientError.HTTPStatus, gin.H{
+						"type":  "error",
+						"error": clientError,
+					})
+				default:
+					c.JSON(clientError.HTTPStatus, gin.H{
+						"error": clientError,
+					})
+				}
 				return
 			}
 
@@ -1099,12 +1122,9 @@ func writeRelayErrorLog(c *gin.Context, err *types.NewAPIError, relayInfo *relay
 	}
 	// 快速首字：错误日志与消费日志保持同一口径，只有占位词真的写出过才标记。
 	service.AppendFastFirstTokenOther(relayInfo, other)
-	other["error_type"] = err.GetErrorType()
-	other["error_code"] = err.GetErrorCode()
 	other["status_code"] = err.StatusCode
-	other["channel_id"] = channelId
-	other["channel_name"] = c.GetString("channel_name")
-	other["channel_type"] = c.GetInt("channel_type")
+	channelName := c.GetString("channel_name")
+	channelType := c.GetInt("channel_type")
 	adminInfo := make(map[string]interface{})
 	adminInfo["use_channel"] = c.GetStringSlice("use_channel")
 	isMultiKey := common.GetContextKeyBool(c, constant.ContextKeyChannelIsMultiKey)
@@ -1114,13 +1134,41 @@ func writeRelayErrorLog(c *gin.Context, err *types.NewAPIError, relayInfo *relay
 	}
 	service.AppendChannelRetryAdminInfo(c, adminInfo)
 	service.AppendChannelAffinityAdminInfo(c, adminInfo)
-	other["admin_info"] = adminInfo
+
+	if service.FingerprintLogRedactionEnabled() && service.FingerprintSanitizeApplies(c) {
+		// Keep the vendor-facing fields out of the user-visible "other" object
+		// and move them, together with the untouched upstream body, into the
+		// admin-only payload table.
+		rawFields := map[string]interface{}{
+			"error_code":   string(err.GetErrorCode()),
+			"error_type":   string(err.GetErrorType()),
+			"channel_id":   channelId,
+			"channel_name": channelName,
+			"channel_type": channelType,
+			"admin_info":   adminInfo,
+			"status_code":  err.StatusCode,
+		}
+		if err.UpstreamRaw == nil {
+			err.UpstreamRaw = &types.UpstreamRawSnapshot{StatusCode: err.StatusCode}
+		}
+		if encoded, marshalErr := common.Marshal(rawFields); marshalErr == nil {
+			err.UpstreamRaw.OtherSnapshot = string(encoded)
+		}
+		other[model.RawPayloadOtherKey] = err.UpstreamRaw
+	} else {
+		other["error_type"] = err.GetErrorType()
+		other["error_code"] = err.GetErrorCode()
+		other["channel_id"] = channelId
+		other["channel_name"] = channelName
+		other["channel_type"] = channelType
+		other["admin_info"] = adminInfo
+	}
 	startTime := common.GetContextKeyTime(c, constant.ContextKeyRequestStartTime)
 	if startTime.IsZero() {
 		startTime = time.Now()
 	}
 	useTimeSeconds := int(time.Since(startTime).Seconds())
-	model.RecordErrorLog(c, userId, channelId, modelName, tokenName, err.MaskSensitiveErrorWithStatusCode(), tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
+	model.RecordErrorLog(c, userId, channelId, modelName, tokenName, service.ErrorLogContent(c, err), tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
 }
 
 func processChannelError(c *gin.Context, channelError types.ChannelError, err *types.NewAPIError, relayInfo *relaycommon.RelayInfo) {

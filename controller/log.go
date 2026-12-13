@@ -6,9 +6,36 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 )
+
+// GetLogRawPayload returns the untouched upstream error material for one error
+// log. Admin only: regular users must never see vendor bodies or headers.
+func GetLogRawPayload(c *gin.Context) {
+	logID, err := strconv.Atoi(c.Param("id"))
+	if err != nil || logID <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "invalid log id"})
+		return
+	}
+	payload, err := model.GetLogPayloadByLogID(logID)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "payload not found"})
+		return
+	}
+	if payload == nil {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "payload not found"})
+		return
+	}
+	common.ApiSuccess(c, payload)
+}
+
+// GetUpstreamErrorMetrics exposes the in-process mapped/unmapped counters so
+// operators can spot a new upstream error dialect.
+func GetUpstreamErrorMetrics(c *gin.Context) {
+	common.ApiSuccess(c, service.UpstreamErrorMetricsSnapshot())
+}
 
 func GetAllLogs(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)

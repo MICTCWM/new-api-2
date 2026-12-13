@@ -3,6 +3,7 @@ package service
 import (
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 )
@@ -42,6 +43,9 @@ func RecordChannelRetryFailure(c *gin.Context, channelID int, channelName string
 		attemptIndex = 0
 	}
 	reason := strings.TrimSpace(err.MaskSensitiveError())
+	if FingerprintLogRedactionEnabled() {
+		reason = NormalizeErrorText(reason, c.GetString(common.RequestIdKey))
+	}
 	if len(reason) > 2048 {
 		reason = reason[:2048]
 	}

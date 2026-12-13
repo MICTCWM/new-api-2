@@ -184,7 +184,11 @@ var GeminiSafetySetting string
 var CohereSafetySetting string
 
 const (
-	RequestIdKey         = "X-Oneapi-Request-Id"
+	// RequestIdKey is the internal gin context key and the legacy upstream
+	// request-id header name used to capture vendor ids for admin logs.
+	RequestIdKey = "X-Oneapi-Request-Id"
+	// ClientRequestIdKey is the only request id header emitted to clients.
+	ClientRequestIdKey   = "X-Request-Id"
 	UpstreamRequestIdKey = "X-Upstream-Request-Id"
 )
 

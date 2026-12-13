@@ -29,13 +29,19 @@ func CloseResponseBodyGracefully(httpResponse *http.Response) {
 // ID). When the upstream header is X-Oneapi-Request-Id, the value is captured
 // into the Gin context for later logging.
 func ShouldCopyUpstreamHeader(c *gin.Context, k string, v []string) bool {
-	if strings.EqualFold(k, "Content-Length") {
-		return false
-	}
 	if strings.EqualFold(k, common.RequestIdKey) {
 		if c != nil && len(v) > 0 {
 			c.Set(common.UpstreamRequestIdKey, v[0])
 		}
+		return false
+	}
+	// Whitelist mode: default drop, only protocol-level headers pass through.
+	if FingerprintHeaderWhitelistEnabled() {
+		if c == nil || FingerprintSanitizeApplies(c) {
+			return IsUpstreamHeaderAllowed(k)
+		}
+	}
+	if strings.EqualFold(k, "Content-Length") {
 		return false
 	}
 	// OpenCode session headers are upstream-only and must not reach clients.
@@ -60,6 +66,9 @@ func IOCopyBytesGracefully(c *gin.Context, src *http.Response, data []byte) {
 	// So the httpClient will be confused by the response.
 	// For example, Postman will report error, and we cannot check the response at all.
 	if src != nil {
+		if FingerprintHeaderWhitelistEnabled() && (c == nil || FingerprintSanitizeApplies(c)) {
+			PurgeFingerprintResponseHeaders(c.Writer.Header())
+		}
 		for k, v := range src.Header {
 			if !ShouldCopyUpstreamHeader(c, k, v) {
 				continue

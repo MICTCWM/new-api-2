@@ -270,6 +270,7 @@ func migrateDB() error {
 		&Redemption{},
 		&Ability{},
 		&Log{},
+		&LogPayload{},
 		&Midjourney{},
 		&TopUp{},
 		&QuotaData{},

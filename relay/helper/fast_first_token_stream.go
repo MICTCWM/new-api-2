@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/bytedance/gopkg/util/gopool"
 
@@ -161,7 +162,11 @@ func WriteFastFirstTokenStreamError(c *gin.Context, info *relaycommon.RelayInfo,
 	defer mutex.Unlock()
 
 	ExtendWriteDeadline(c)
-	body, err := common.Marshal(map[string]any{"error": apiErr.ToOpenAIError()})
+	var publicError any = apiErr.ToOpenAIError()
+	if service.FingerprintErrorBodyEnabled() && service.FingerprintSanitizeApplies(c) {
+		publicError = service.BuildClientError(c, apiErr)
+	}
+	body, err := common.Marshal(map[string]any{"error": publicError})
 	if err != nil {
 		logger.LogError(c, "failed to marshal fast first token stream error: "+err.Error())
 		return false

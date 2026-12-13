@@ -52,6 +52,9 @@ func SetEventStreamHeaders(c *gin.Context) {
 	// 设置标志，表示头部已经设置过
 	c.Set("event_stream_headers_set", true)
 
+	if service.FingerprintHeaderWhitelistEnabled() && service.FingerprintSanitizeApplies(c) {
+		service.PurgeFingerprintResponseHeaders(c.Writer.Header())
+	}
 	c.Writer.Header().Set("Content-Type", "text/event-stream")
 	c.Writer.Header().Set("Cache-Control", "no-cache")
 	c.Writer.Header().Set("Connection", "keep-alive")

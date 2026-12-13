@@ -2,7 +2,6 @@ package common
 
 import (
 	crand "crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -17,7 +16,6 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
-	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -270,16 +268,15 @@ func GetTimeString() string {
 	return fmt.Sprintf("%s%09d", now.Format("20060102150405"), now.UnixNano()%1e9)
 }
 
-var requestIdPrefix = func() string {
-	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Path != "" {
-		h := sha256.Sum256([]byte(bi.Main.Path))
-		return hex.EncodeToString(h[:4])
-	}
-	return GetRandomString(8)
-}()
-
+// NewRequestId returns a random 32-character lowercase hex id. It deliberately
+// carries no timestamp or build prefix so clients cannot infer request time or
+// gateway build from it.
 func NewRequestId() string {
-	return GetTimeString() + requestIdPrefix + GetRandomString(8)
+	var buffer [16]byte
+	if _, err := crand.Read(buffer[:]); err == nil {
+		return hex.EncodeToString(buffer[:])
+	}
+	return fmt.Sprintf("%016x%016x", time.Now().UnixNano(), rand.Int63())
 }
 
 func Max(a int, b int) int {
