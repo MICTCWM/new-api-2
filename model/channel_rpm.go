@@ -539,7 +539,8 @@ func SettleChannelTPMUsage(channelID int, reservedTokens, totalTokens int64) err
 	if channel.Type == constant.ChannelTypeOpencode || channel.Type == constant.ChannelTypeCommand || channel.Type == constant.ChannelTypeCommandGo {
 		return nil
 	}
-	if GetChannelTPMLimit(channel) == 0 && reservedTokens == 0 {
+	tpmLimit := GetChannelTPMLimit(channel)
+	if tpmLimit == 0 && reservedTokens == 0 {
 		return nil
 	}
 	unlock := lockChannelRPMUsageWrites()
@@ -555,6 +556,11 @@ func SettleChannelTPMUsage(channelID int, reservedTokens, totalTokens int64) err
 		usage.TokensUsed -= reservedTokens
 		if usage.TokensUsed < 0 {
 			usage.TokensUsed = 0
+		}
+		// 没有 TPM 上限的渠道不参与限流：只回滚本请求的预留，不累计真实
+		// 用量，否则窗口会随流量无限增长且没有任何读取方。
+		if tpmLimit == 0 {
+			return tx.Save(usage).Error
 		}
 		if totalTokens > 0 && usage.TokensUsed > int64(^uint64(0)>>1)-totalTokens {
 			usage.TokensUsed = int64(^uint64(0) >> 1)

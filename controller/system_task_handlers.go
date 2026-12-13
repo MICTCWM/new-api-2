@@ -51,9 +51,10 @@ func (commandUsageCalibrationHandler) Run(ctx context.Context, task *model.Syste
 }
 
 // commandGoPoolRefreshHandler refreshes every Command Go pool account on a
-// ten-minute cadence. It only updates quota snapshots and the no_quota marker;
-// an account already in error/no_quota never becomes active automatically
-// (recovery is a manual admin action).
+// ten-minute cadence. It updates quota snapshots and moves active accounts to
+// no_quota when they run dry; a no_quota account whose credits are back flips
+// back to active on the same pass. error accounts (bad key / repeated failures)
+// stay manual: recovery there is an intentional admin action.
 type commandGoPoolRefreshHandler struct{}
 
 func (commandGoPoolRefreshHandler) Type() string { return model.SystemTaskTypeCommandGoPool }

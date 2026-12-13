@@ -292,8 +292,15 @@ func RefreshCommandGoAccount(ctx context.Context, channelID int, accountID uint)
 			updates["name"] = displayName
 		}
 	}
-	// 额度耗尽只把 active 降为 no_quota（灰标）；已 error/no_quota 的账号
-	// 只能手动恢复，刷新成功不会自动解除封禁。
+	// 额度是滚动窗口：耗尽后随窗口重置或充值恢复属常态，所以刷新确认额度
+	// 可用时把 no_quota 自动放回 active。error（连续失败/坏 key）不在此列，
+	// 仍只能人工恢复，避免坏凭据被反复启用。
+	if creditsPresent && available && account.Status == model.CommandGoAccountStatusNoQuota {
+		updates["status"] = model.CommandGoAccountStatusActive
+		updates["consecutive_failures"] = 0
+		updates["last_error"] = ""
+	}
+	// 额度耗尽只把 active 降为 no_quota（灰标）。
 	if creditsPresent && !available && account.Status == model.CommandGoAccountStatusActive {
 		updates["status"] = model.CommandGoAccountStatusNoQuota
 	}

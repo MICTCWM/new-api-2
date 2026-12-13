@@ -268,6 +268,55 @@ func TestRefreshCommandGoAccountKeepsPlanWhenReportOmitsIt(t *testing.T) {
 	assert.True(t, refreshed.QuotaAvailable)
 }
 
+func TestRefreshCommandGoAccountAutoRecoversNoQuota(t *testing.T) {
+	setupCommandGoTestDB(t)
+	createCommandGoTestChannel(t, 1)
+	withCommandGoFetch(t, func(_ context.Context, _ commandcodeHTTPIface, _, _ string) (*CommandcodeQuotaReport, error) {
+		// Credits are back above the floor: the rolling window refilled.
+		return commandGoTestReport("", 5, false, false), nil
+	})
+
+	account := &model.CommandGoAccount{
+		ChannelId:           1,
+		Name:                "acct",
+		ApiKey:              "user_autorecover",
+		Status:              model.CommandGoAccountStatusNoQuota,
+		QuotaAvailable:      false,
+		ConsecutiveFailures: 7,
+		LastError:           "upstream quota exceeded",
+	}
+	require.NoError(t, model.DB.Create(account).Error)
+
+	refreshed, err := RefreshCommandGoAccount(context.Background(), 1, account.Id)
+	require.NoError(t, err)
+	assert.True(t, refreshed.QuotaAvailable)
+	assert.Equal(t, model.CommandGoAccountStatusActive, refreshed.Status)
+	assert.Zero(t, refreshed.ConsecutiveFailures)
+	assert.Empty(t, refreshed.LastError)
+}
+
+func TestRefreshCommandGoAccountKeepsNoQuotaWhileStillDry(t *testing.T) {
+	setupCommandGoTestDB(t)
+	createCommandGoTestChannel(t, 1)
+	withCommandGoFetch(t, func(_ context.Context, _ commandcodeHTTPIface, _, _ string) (*CommandcodeQuotaReport, error) {
+		return commandGoTestReport("", 0, false, false), nil
+	})
+
+	account := &model.CommandGoAccount{
+		ChannelId:      1,
+		Name:           "acct",
+		ApiKey:         "user_stilldry01",
+		Status:         model.CommandGoAccountStatusNoQuota,
+		QuotaAvailable: false,
+	}
+	require.NoError(t, model.DB.Create(account).Error)
+
+	refreshed, err := RefreshCommandGoAccount(context.Background(), 1, account.Id)
+	require.NoError(t, err)
+	assert.False(t, refreshed.QuotaAvailable)
+	assert.Equal(t, model.CommandGoAccountStatusNoQuota, refreshed.Status)
+}
+
 func TestRefreshCommandGoAccountKeepsManualBan(t *testing.T) {
 	setupCommandGoTestDB(t)
 	createCommandGoTestChannel(t, 1)
@@ -275,21 +324,21 @@ func TestRefreshCommandGoAccountKeepsManualBan(t *testing.T) {
 		return commandGoTestReport("", 5, false, false), nil
 	})
 
-	for _, status := range []string{model.CommandGoAccountStatusError, model.CommandGoAccountStatusNoQuota} {
-		account := &model.CommandGoAccount{
-			ChannelId:      1,
-			Name:           "acct",
-			ApiKey:         "user_manualban_" + status,
-			Status:         status,
-			QuotaAvailable: false,
-		}
-		require.NoError(t, model.DB.Create(account).Error)
-
-		refreshed, err := RefreshCommandGoAccount(context.Background(), 1, account.Id)
-		require.NoError(t, err)
-		assert.True(t, refreshed.QuotaAvailable)
-		assert.Equal(t, status, refreshed.Status)
+	// error means bad credentials or repeated failures; a healthy quota read
+	// must not bring such an account back on its own.
+	account := &model.CommandGoAccount{
+		ChannelId:      1,
+		Name:           "acct",
+		ApiKey:         "user_manualban_error",
+		Status:         model.CommandGoAccountStatusError,
+		QuotaAvailable: false,
 	}
+	require.NoError(t, model.DB.Create(account).Error)
+
+	refreshed, err := RefreshCommandGoAccount(context.Background(), 1, account.Id)
+	require.NoError(t, err)
+	assert.True(t, refreshed.QuotaAvailable)
+	assert.Equal(t, model.CommandGoAccountStatusError, refreshed.Status)
 }
 
 func TestRefreshCommandGoAccountMarksInvalidKeyAsError(t *testing.T) {
