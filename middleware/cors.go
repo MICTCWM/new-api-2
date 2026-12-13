@@ -1,9 +1,6 @@
 package middleware
 
 import (
-	"strings"
-
-	"github.com/QuantumNous/new-api/common"
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 )
@@ -19,10 +16,8 @@ func CORS() gin.HandlerFunc {
 
 func Version() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		// Client-facing OpenAI routes must never expose the gateway build.
-		if !strings.HasPrefix(c.Request.URL.Path, "/v1/") {
-			c.Header("X-New-Api-Version", common.Version)
-		}
+		// The gateway build must never be exposed on any response. Keep the
+		// middleware hook so router wiring stays unchanged.
 		c.Next()
 	}
 }

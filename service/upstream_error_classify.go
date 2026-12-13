@@ -148,6 +148,9 @@ func classifyRelayError(err *types.NewAPIError, requestID string) (*types.Client
 		if param != "" {
 			return newClientError(http.StatusBadRequest, "invalid_request_error", "invalid_parameter", fmt.Sprintf("Invalid value for '%s'.", param), param, types.ClientErrorOriginClient, false, requestID), true
 		}
+		if isMalformedJSONText(messageText) {
+			return newClientError(http.StatusBadRequest, "invalid_request_error", "malformed_request", "The request body is not valid JSON.", "", types.ClientErrorOriginClient, false, requestID), true
+		}
 		if isContextLengthText(messageText) {
 			return newClientError(http.StatusBadRequest, "invalid_request_error", "context_length_exceeded", "The request exceeds the model's context length limit.", "", types.ClientErrorOriginClient, false, requestID), true
 		}
@@ -190,6 +193,26 @@ func relayErrorParam(err *types.NewAPIError) string {
 		}
 	}
 	return ""
+}
+
+func isMalformedJSONText(text string) bool {
+	if text == "" {
+		return false
+	}
+	markers := []string{
+		"cannot unmarshal",
+		"invalid character",
+		"unexpected end of json",
+		"unmarshal",
+		"malformed json",
+		"json:",
+	}
+	for _, marker := range markers {
+		if strings.Contains(text, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func isContextLengthText(text string) bool {

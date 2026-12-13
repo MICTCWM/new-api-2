@@ -6,7 +6,7 @@
 CREATE TABLE IF NOT EXISTS log_payloads (
   request_id      VARCHAR(64)  NOT NULL,
   log_id          BIGINT       NOT NULL DEFAULT 0,
-  upstream_status INT          NOT NULL DEFAULT 0,
+  upstream_status BIGINT       NOT NULL DEFAULT 0,
   upstream_code   VARCHAR(128) NOT NULL DEFAULT '',
   body            MEDIUMTEXT,
   headers         MEDIUMTEXT,
