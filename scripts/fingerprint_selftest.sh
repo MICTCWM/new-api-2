@@ -41,6 +41,10 @@ contains_header() { awk -v key="$(echo "$2" | tr 'A-Z' 'a-z')" 'tolower($1)==key
 assert_no_forbidden_headers() {
   local name="$1"
   local headers="$OUT_DIR/$name.headers"
+  if [ ! -s "$headers" ]; then
+    echo "  empty header file (gateway unreachable?)"
+    return 1
+  fi
   local forbidden=(x-oneapi-request-id x-new-api-version via traceparent x-cloud-trace-context x-trace-id alt-svc server)
   local bad=0
   for h in "${forbidden[@]}"; do
@@ -52,6 +56,10 @@ assert_no_forbidden_headers() {
 
 # --- Case 1/2: invalid parameter + response headers -------------------------
 read -r status ttfb < <(request temperature '{"model":"'"$MODEL"'","messages":[{"role":"user","content":"hi"}],"temperature":99}')
+if [ "$status" = "000" ] || [ "$status" = "404" ]; then
+  echo "FATAL gateway unreachable or route missing: status=$status base=$BASE_URL"
+  exit 1
+fi
 if [ "$status" = "400" ] && jq -e '.error.code=="invalid_parameter" and .error.param=="temperature" and .error.origin=="client"' "$OUT_DIR/temperature.body" >/dev/null 2>&1; then
   pass "1 invalid_parameter mapping"
 else

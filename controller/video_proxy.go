@@ -173,7 +173,11 @@ func VideoProxy(c *gin.Context) {
 		service.PurgeFingerprintResponseHeaders(c.Writer.Header())
 	}
 	for key, values := range resp.Header {
-		if !service.ShouldCopyUpstreamHeader(c, key, values) {
+		allowed := service.ShouldCopyUpstreamHeader(c, key, values)
+		if !allowed && service.FingerprintHeaderWhitelistEnabled() && service.FingerprintSanitizeApplies(c) {
+			allowed = service.IsUpstreamMediaHeaderAllowed(key)
+		}
+		if !allowed {
 			continue
 		}
 		for _, value := range values {

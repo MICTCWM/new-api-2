@@ -77,6 +77,26 @@ func GetLogPayloadByLogID(logID int) (*LogPayload, error) {
 	return &payload, nil
 }
 
+// GetLogPayloadsByLogIDs returns payloads keyed by log id for admin list
+// enrichment. Missing ids are simply absent from the map.
+func GetLogPayloadsByLogIDs(logIDs []int) map[int]*LogPayload {
+	result := make(map[int]*LogPayload)
+	if DB == nil || len(logIDs) == 0 {
+		return result
+	}
+	var payloads []*LogPayload
+	if err := DB.Where("log_id IN ?", logIDs).Find(&payloads).Error; err != nil {
+		return result
+	}
+	for _, payload := range payloads {
+		if payload == nil {
+			continue
+		}
+		result[int(payload.LogId)] = payload
+	}
+	return result
+}
+
 // CleanupLogPayloads removes payloads older than the given timestamp.
 func CleanupLogPayloads(before int64) (int64, error) {
 	if DB == nil {

@@ -203,6 +203,8 @@ func assignDisplayLogIds(logs []*Log, startIdx int) {
 func formatUserLogs(logs []*Log, startIdx int) {
 	for i := range logs {
 		logs[i].ChannelName = ""
+		// The numeric channel id is admin-only routing metadata.
+		logs[i].ChannelId = 0
 		// Upstream request ids are admin-only diagnostics.
 		logs[i].UpstreamRequestId = ""
 		var otherMap map[string]interface{}

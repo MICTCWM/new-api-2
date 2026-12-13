@@ -11,6 +11,43 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// enrichAdminErrorLogs merges the admin-only vendor fields (moved to
+// log_payloads by the sanitizer) back into the response of the admin list API.
+// The logs table itself stays clean and user endpoints never call this.
+func enrichAdminErrorLogs(logs []*model.Log) {
+	ids := make([]int, 0, len(logs))
+	for _, log := range logs {
+		if log != nil && log.Type == model.LogTypeError && log.Id > 0 {
+			ids = append(ids, log.Id)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	payloads := model.GetLogPayloadsByLogIDs(ids)
+	for _, log := range logs {
+		if log == nil {
+			continue
+		}
+		payload := payloads[log.Id]
+		if payload == nil || payload.OtherSnapshot == "" {
+			continue
+		}
+		otherMap, _ := common.StrToMap(log.Other)
+		if otherMap == nil {
+			otherMap = make(map[string]interface{})
+		}
+		snapshot, _ := common.StrToMap(payload.OtherSnapshot)
+		for key, value := range snapshot {
+			if key == "original_content" {
+				continue
+			}
+			otherMap[key] = value
+		}
+		log.Other = common.MapToJsonStr(otherMap)
+	}
+}
+
 // GetLogRawPayload returns the untouched upstream error material for one error
 // log. Admin only: regular users must never see vendor bodies or headers.
 func GetLogRawPayload(c *gin.Context) {
@@ -55,6 +92,7 @@ func GetAllLogs(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	enrichAdminErrorLogs(logs)
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(logs)
 	common.ApiSuccess(c, pageInfo)
@@ -71,8 +109,7 @@ func GetUserLogs(c *gin.Context) {
 	modelName := c.Query("model_name")
 	group := c.Query("group")
 	requestId := c.Query("request_id")
-	upstreamRequestId := c.Query("upstream_request_id")
-	logs, total, err := model.GetUserLogs(userId, logType, startTimestamp, endTimestamp, modelName, tokenName, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), group, requestId, upstreamRequestId)
+	logs, total, err := model.GetUserLogs(userId, logType, startTimestamp, endTimestamp, modelName, tokenName, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), group, requestId, "")
 	if err != nil {
 		common.ApiError(c, err)
 		return

@@ -34,11 +34,11 @@ channel.
 ## Historical cleanup
 
 ```bash
-# inspect first
-go run ./scripts/cleanup_upstream_logs --dry-run
+# inspect first (dry-run is the default)
+go run ./scripts/cleanup_upstream_logs
 
-# write in batches
-go run ./scripts/cleanup_upstream_logs --batch=500 --limit=100000
+# write in batches (--apply is required)
+go run ./scripts/cleanup_upstream_logs --apply --batch=500 --limit=100000
 ```
 
 The script rewrites `logs.content` to `status_code=<n>, upstream_error`, removes
@@ -71,5 +71,10 @@ Backups: `tls.conf.bak.20261213-194049`, `tls.conf.bak.20261213-194551`.
 - ClickHouse log databases need a separate DDL for `log_payloads` if the primary
   database is not the log database (the model uses the primary DB by design).
 - Audio/file endpoints lose `Content-Disposition`; clients that rely on the
-  filename from headers must be checked before full rollout.
-- Realtime (`/v1/realtime`) keeps the legacy error frame shape.
+  filename from headers must be checked before full rollout. The video content
+  proxy additionally allows `Content-Range` / `Accept-Ranges` for playback seek.
+- Claude and Gemini native endpoints keep their own envelopes (`{"type":"error",...}`
+  and `{"error":{"code":<int>,"status":"..."}}`) with the same fixed messages.
+- Realtime/websocket errors use the OpenAI error frame with the sanitized text.
+- The admin log list merges `error_code`/`channel_*`/`admin_info` back from
+  `log_payloads`; the `logs` table itself stays clean.

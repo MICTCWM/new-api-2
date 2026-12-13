@@ -2,8 +2,9 @@
 // upstream vendor text and moves the removed metadata into log_payloads.
 //
 // Usage:
-//   go run ./scripts/cleanup_upstream_logs --dry-run
-//   go run ./scripts/cleanup_upstream_logs --batch=500 --limit=10000
+//
+//	go run ./scripts/cleanup_upstream_logs --dry-run
+//	go run ./scripts/cleanup_upstream_logs --batch=500 --limit=10000
 //
 // It must run with the same SQL_DSN / LOG_SQL_DSN environment as the gateway.
 // ClickHouse log databases are refused because historical rows are immutable
@@ -30,11 +31,15 @@ var (
 )
 
 func main() {
-	dryRun := flag.Bool("dry-run", false, "print the affected rows without writing")
+	dryRun := flag.Bool("dry-run", true, "print the affected rows without writing (default)")
+	apply := flag.Bool("apply", false, "write changes; required to disable dry-run")
 	batchSize := flag.Int("batch", 500, "rows per batch")
 	limit := flag.Int("limit", 0, "maximum rows to inspect (0 = all)")
 	since := flag.Int64("since", 0, "only inspect logs with created_at >= this unix timestamp")
 	flag.Parse()
+	if *apply {
+		*dryRun = false
+	}
 
 	if err := model.InitDB(); err != nil {
 		fmt.Fprintf(os.Stderr, "init database: %v\n", err)

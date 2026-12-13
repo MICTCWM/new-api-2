@@ -39,6 +39,18 @@ var fingerprintResponseHeaderPrefixes = []string{
 	"X-Vod-",
 }
 
+var allowedMediaHeaders = map[string]struct{}{
+	"content-range": {},
+	"accept-ranges": {},
+}
+
+// IsUpstreamMediaHeaderAllowed covers range headers needed by media playback.
+// They are scoped to the media proxy and do not widen the global whitelist.
+func IsUpstreamMediaHeaderAllowed(name string) bool {
+	_, ok := allowedMediaHeaders[strings.ToLower(strings.TrimSpace(name))]
+	return ok
+}
+
 // FingerprintSanitizeApplies reports whether the rollout scope covers the
 // current request. Channel selection happens before relay handlers run, so the
 // channel scope is evaluated against the selected channel id when present.

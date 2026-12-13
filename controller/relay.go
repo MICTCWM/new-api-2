@@ -134,8 +134,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			recordFinalRelayErrorLog(c, newAPIError, relayInfo)
 
 			sanitizeErrorBody := service.FingerprintErrorBodyEnabled() &&
-				service.FingerprintSanitizeApplies(c) &&
-				relayFormat != types.RelayFormatOpenAIRealtime
+				service.FingerprintSanitizeApplies(c)
 			if !sanitizeErrorBody {
 				if newAPIError.Error() == constant.OpencodeUpstreamExhaustedMessage {
 					// Keep the public exhaustion message exact; request IDs remain in logs.
@@ -169,8 +168,14 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				case types.RelayFormatClaude:
 					c.JSON(clientError.HTTPStatus, gin.H{
 						"type":  "error",
-						"error": clientError,
+						"error": claudeErrorPayload(clientError),
 					})
+				case types.RelayFormatGemini:
+					c.JSON(clientError.HTTPStatus, gin.H{
+						"error": geminiErrorPayload(clientError),
+					})
+				case types.RelayFormatOpenAIRealtime:
+					helper.WssError(c, ws, sanitizedOpenAIError(clientError))
 				default:
 					c.JSON(clientError.HTTPStatus, gin.H{
 						"error": clientError,
