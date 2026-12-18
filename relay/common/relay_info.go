@@ -263,6 +263,8 @@ type RelayInfo struct {
 // StreamInterruptSnapshot 记录一次已产出内容的流式尝试，供最终错误时按估算计费。
 // PriceData / TieredBillingSnapshot / ChannelId 取该次尝试的快照，避免被后续重试覆盖。
 type StreamInterruptSnapshot struct {
+	// InputTokens 是请求入口用本地 tokenizer 对用户输入计算的 token 数
+	// （客户端中断流时上游不会返回 usage，不能依赖上游输入 token）。
 	InputTokens              int
 	ChannelId                int
 	ChannelTPMReservedTokens int64

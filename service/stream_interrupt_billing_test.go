@@ -7,9 +7,11 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
@@ -106,6 +108,35 @@ func TestCaptureStreamInterruptForBilling(t *testing.T) {
 	nonStreamInfo.StreamStatus.MarkContentDelta()
 	CaptureStreamInterruptForBilling(nonStreamInfo)
 	require.Nil(t, nonStreamInfo.StreamInterrupt)
+}
+
+func TestCountStreamLocalPromptTokensRecordsLocalInput(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-4o")
+
+	req := &dto.GeneralOpenAIRequest{
+		Messages: []dto.Message{{Role: "user", Content: "please count the input tokens locally for this stream request"}},
+	}
+	info := &relaycommon.RelayInfo{
+		IsStream:        true,
+		RelayFormat:     types.RelayFormatOpenAI,
+		OriginModelName: "gpt-4o",
+	}
+
+	// 模拟关闭 CountToken 后入口估算为 0、只有快速 meta（无正文）的场景。
+	fastMeta := &types.TokenCountMeta{TokenType: types.TokenTypeTokenizer}
+	got := CountStreamLocalPromptTokens(c, req, fastMeta, info, false)
+	require.Greater(t, got, 0)
+	require.Equal(t, got, info.GetEstimatePromptTokens())
+
+	// 已经记录过就直接复用，不重复计数。
+	require.Equal(t, got, CountStreamLocalPromptTokens(c, req, nil, info, false))
+
+	// 非流式请求不记录。
+	nonStream := &relaycommon.RelayInfo{IsStream: false, RelayFormat: types.RelayFormatOpenAI}
+	require.Zero(t, CountStreamLocalPromptTokens(c, req, fastMeta, nonStream, false))
+	require.Zero(t, nonStream.GetEstimatePromptTokens())
 }
 
 func TestShouldChargeStreamInterrupt(t *testing.T) {

@@ -14,6 +14,39 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// CountStreamLocalPromptTokens 在请求入口为流式请求计算并记录本地输入 token。
+// 客户端中断流时上游不会返回 usage，也就拿不到输入 token；因此中断计费的输入
+// 必须来自平台本地 tokenizer 对用户输入的计数。全局关闭 CountToken 时
+// EstimateRequestToken 返回 0，这里会基于完整请求 meta 补算一次并写回 RelayInfo，
+// 供流中断估算与缺 usage 的本地兜底全额按输入价计费。
+func CountStreamLocalPromptTokens(c *gin.Context, request dto.Request, meta *types.TokenCountMeta, relayInfo *relaycommon.RelayInfo, metaIsFull bool) int {
+	if relayInfo == nil || !relayInfo.IsStream {
+		return 0
+	}
+	if existing := relayInfo.GetEstimatePromptTokens(); existing > 0 {
+		return existing
+	}
+	if !metaIsFull || meta == nil || meta.CombineText == "" {
+		if request != nil {
+			meta = request.GetTokenCountMeta()
+		}
+	}
+	if meta == nil {
+		return 0
+	}
+	counted, err := EstimateChannelCapacityTokens(c, meta, relayInfo)
+	if err != nil {
+		if c != nil {
+			logger.LogWarn(c, fmt.Sprintf("failed to count local prompt tokens for stream: %s", err.Error()))
+		}
+		return 0
+	}
+	if counted > 0 {
+		relayInfo.SetEstimatePromptTokens(counted)
+	}
+	return counted
+}
+
 // CaptureStreamInterruptForBilling 记录本次 attempt 的流中断快照。
 // 只有确实产出过可见内容/推理内容才算“中断”，零输出失败仍走退款。
 func CaptureStreamInterruptForBilling(relayInfo *relaycommon.RelayInfo) {
@@ -24,6 +57,8 @@ func CaptureStreamInterruptForBilling(relayInfo *relaycommon.RelayInfo) {
 	if status == nil || (!status.HasContentDelta() && !status.HasReasoningDelta()) {
 		return
 	}
+	// InputTokens 取请求入口本地 tokenizer 计算并记录的输入 token（见 CountStreamLocalPromptTokens），
+	// 不取上游 usage：客户端中断时上游不会返回 usage/输入 token。
 	snapshot := &relaycommon.StreamInterruptSnapshot{
 		InputTokens:              relayInfo.GetEstimatePromptTokens(),
 		ChannelTPMReservedTokens: relayInfo.ChannelTPMReservedTokens,
@@ -125,10 +160,12 @@ func ChargeStreamInterruptBillingIfNeeded(ctx *gin.Context, relayInfo *relaycomm
 	billingInfo.ChannelTPMReservedTokens = snap.ChannelTPMReservedTokens
 	billingInfo.FinalRequestRelayFormat = snap.RelayFormat
 
-	quota, _, avgOutputTokens, ok := interruptedStreamQuota(ctx, &billingInfo, snap.InputTokens)
+	quota, billedInputTokens, avgOutputTokens, ok := interruptedStreamQuota(ctx, &billingInfo, snap.InputTokens)
 	if !ok {
 		return false
 	}
+	logger.LogInfo(ctx, fmt.Sprintf("interrupted stream billed from local input tokens (userId=%d, requestId=%s, inputTokens=%d, avgOutputTokens=%d, quota=%d)",
+		relayInfo.UserId, relayInfo.RequestId, billedInputTokens, avgOutputTokens, quota))
 	if clamp := billingInfo.QuotaClamp; clamp != nil {
 		relayInfo.QuotaClamp = clamp
 		logger.LogWarn(ctx, fmt.Sprintf("quota saturated while estimating interrupted stream billing (requestId=%s, clamp=%s)", relayInfo.RequestId, clamp.Error()))

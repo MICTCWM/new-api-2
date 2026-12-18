@@ -249,6 +249,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 
 	relayInfo.SetEstimatePromptTokens(tokens)
+	// 客户端中断流时上游不会返回 usage（也就没有输入 token），流中断计费必须使用
+	// 本地 tokenizer 对用户输入的计数。即使全局关闭 CountToken 导致上面返回 0，
+	// 流式请求也要在入口本地算一次并记录到 RelayInfo；不影响本次预扣费的 tokens 口径。
+	if relayInfo.IsStream && tokens <= 0 {
+		service.CountStreamLocalPromptTokens(c, request, meta, relayInfo, needCountToken)
+	}
 	var channelCapacityMeta *types.TokenCountMeta
 	// 连接日志：请求一进入就登记并发数与输入 token，结束时只关闭连接、不删除记录。
 	service.RegisterConnection(relayInfo, c.GetString("username"), tokens)
