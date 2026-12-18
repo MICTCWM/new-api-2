@@ -207,11 +207,11 @@ func TestShouldChargeStreamInterrupt(t *testing.T) {
 	}
 }
 
-func seedStreamInterruptDailyUsage(t *testing.T, userId, promptTokens, cachedTokens, completionTokens int) {
+func seedStreamInterruptDailyUsage(t *testing.T, userId, completionTokens int) {
 	t.Helper()
 	// 清理同进程内残留的样本，保证多次运行结果一致。
 	userDailyUsageStore.Delete(userId)
-	observeUserDailyUsage(userId, promptTokens, cachedTokens, completionTokens)
+	observeUserDailyUsage(userId, completionTokens, completionTokens)
 }
 
 func TestInterruptedStreamQuota(t *testing.T) {
@@ -219,7 +219,7 @@ func TestInterruptedStreamQuota(t *testing.T) {
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 
 	const userId = 990003
-	seedStreamInterruptDailyUsage(t, userId, 1000, 500, 200)
+	seedStreamInterruptDailyUsage(t, userId, 200)
 
 	info := &relaycommon.RelayInfo{
 		IsStream:                true,
@@ -229,25 +229,28 @@ func TestInterruptedStreamQuota(t *testing.T) {
 		StartTime:               time.Now(),
 		UserId:                  userId,
 		PriceData: hosttypes.PriceData{
-			ModelRatio:      1,
-			CompletionRatio: 2,
+			ModelRatio:         1,
+			CompletionRatio:    2,
+			CacheRatio:         0.1,
+			CacheCreationRatio: 1.25,
 			GroupRatioInfo: hosttypes.GroupRatioInfo{
 				GroupRatio: 1,
 			},
 		},
 	}
 
-	quota, realInputTokens, avgOutputTokens, ok := interruptedStreamQuota(ctx, info, 1000)
+	quota, billedInputTokens, avgOutputTokens, ok := interruptedStreamQuota(ctx, info, 1000)
 	require.True(t, ok)
-	require.Equal(t, 500, realInputTokens)
+	// 输入 1000 全额按输入单价计费，不做缓存折扣；输出按当天平均 200 计费。
+	require.Equal(t, 1000, billedInputTokens)
 	require.Equal(t, 200, avgOutputTokens)
-	require.Equal(t, 900, quota)
+	require.Equal(t, 1400, quota)
 
-	// 当天无样本时缓存率为 0、平均输出为 0，只按输入 token 计费。
+	// 当天无样本时平均输出为 0，只按输入 token 计费。
 	info.UserId = 990004
-	quota, realInputTokens, avgOutputTokens, ok = interruptedStreamQuota(ctx, info, 1000)
+	quota, billedInputTokens, avgOutputTokens, ok = interruptedStreamQuota(ctx, info, 1000)
 	require.True(t, ok)
-	require.Equal(t, 1000, realInputTokens)
+	require.Equal(t, 1000, billedInputTokens)
 	require.Zero(t, avgOutputTokens)
 	require.Equal(t, 1000, quota)
 }
@@ -257,7 +260,7 @@ func TestInterruptedStreamQuotaUsesFullInputLengthForTiered(t *testing.T) {
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 
 	const userId = 990005
-	seedStreamInterruptDailyUsage(t, userId, 1000, 800, 0)
+	seedStreamInterruptDailyUsage(t, userId, 0)
 
 	expr := `len <= 200000 ? tier("standard", p * 1.5) : tier("long_context", p * 3)`
 	info := &relaycommon.RelayInfo{
@@ -281,12 +284,12 @@ func TestInterruptedStreamQuotaUsesFullInputLengthForTiered(t *testing.T) {
 		},
 	}
 
-	quota, realInputTokens, avgOutputTokens, ok := interruptedStreamQuota(ctx, info, 300000)
+	quota, billedInputTokens, avgOutputTokens, ok := interruptedStreamQuota(ctx, info, 300000)
 	require.True(t, ok)
-	require.Equal(t, 60000, realInputTokens)
+	require.Equal(t, 300000, billedInputTokens)
 	require.Zero(t, avgOutputTokens)
-	// 档位按完整输入 300000 判定为 long_context：60000 * 3 / 1M * 500K = 90000。
-	require.Equal(t, 90000, quota)
+	// 全部输入按 long_context 档位计费：300000 * 3 / 1M * 500K = 450000。
+	require.Equal(t, 450000, quota)
 }
 
 func TestInterruptedStreamQuotaUsePrice(t *testing.T) {
@@ -307,9 +310,9 @@ func TestInterruptedStreamQuotaUsePrice(t *testing.T) {
 		},
 	}
 
-	quota, realInputTokens, avgOutputTokens, ok := interruptedStreamQuota(ctx, info, 1000)
+	quota, billedInputTokens, avgOutputTokens, ok := interruptedStreamQuota(ctx, info, 1000)
 	require.True(t, ok)
-	require.Equal(t, 1000, realInputTokens)
+	require.Equal(t, 1000, billedInputTokens)
 	require.Zero(t, avgOutputTokens)
 	require.Equal(t, 1000, quota)
 }
@@ -379,24 +382,24 @@ func TestChargeStreamInterruptBillingIfNeededSettlesOnce(t *testing.T) {
 
 	const userId = 991001
 	setupStreamInterruptBillingUser(t, userId)
-	seedStreamInterruptDailyUsage(t, userId, 1000, 500, 200)
+	seedStreamInterruptDailyUsage(t, userId, 200)
 
 	settler := &fakeStreamBillingSettler{}
 	info := newStreamInterruptBillingRelayInfo(userId, settler)
 
 	require.True(t, ChargeStreamInterruptBillingIfNeeded(ctx, info, types.NewError(nil, types.ErrorCodeBadResponseBody)))
 	require.Equal(t, 1, settler.settleCalls)
-	require.Equal(t, []int{900}, settler.settleQuotas)
+	require.Equal(t, []int{1400}, settler.settleQuotas)
 	require.True(t, settler.IsSettled())
 
 	var user model.User
 	require.NoError(t, model.DB.First(&user, userId).Error)
-	require.Equal(t, 900, user.UsedQuota)
+	require.Equal(t, 1400, user.UsedQuota)
 	require.Equal(t, 1, user.RequestCount)
 
 	var channel model.Channel
 	require.NoError(t, model.DB.First(&channel, 1).Error)
-	require.Equal(t, int64(900), channel.UsedQuota)
+	require.Equal(t, int64(1400), channel.UsedQuota)
 
 	// 已结算的会话不能重复计费。
 	require.False(t, ChargeStreamInterruptBillingIfNeeded(ctx, info, types.NewError(nil, types.ErrorCodeBadResponseBody)))
@@ -410,7 +413,7 @@ func TestChargeStreamInterruptBillingSkipsStatsWhenSettleFailsWithoutCommit(t *t
 
 	const userId = 991002
 	setupStreamInterruptBillingUser(t, userId)
-	seedStreamInterruptDailyUsage(t, userId, 1000, 500, 200)
+	seedStreamInterruptDailyUsage(t, userId, 200)
 
 	settler := &fakeStreamBillingSettler{settleErr: errors.New("settle failed")}
 	info := newStreamInterruptBillingRelayInfo(userId, settler)
@@ -431,7 +434,7 @@ func TestChargeStreamInterruptBillingCountsStatsAfterPartialSettleFailure(t *tes
 
 	const userId = 991003
 	setupStreamInterruptBillingUser(t, userId)
-	seedStreamInterruptDailyUsage(t, userId, 1000, 500, 200)
+	seedStreamInterruptDailyUsage(t, userId, 200)
 
 	settler := &fakeStreamBillingSettler{
 		settleErr:            errors.New("token quota adjustment failed"),
@@ -444,6 +447,6 @@ func TestChargeStreamInterruptBillingCountsStatsAfterPartialSettleFailure(t *tes
 
 	var user model.User
 	require.NoError(t, model.DB.First(&user, userId).Error)
-	require.Equal(t, 900, user.UsedQuota)
+	require.Equal(t, 1400, user.UsedQuota)
 	require.Equal(t, 1, user.RequestCount)
 }

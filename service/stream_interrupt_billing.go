@@ -66,41 +66,33 @@ func shouldChargeStreamInterrupt(relayInfo *relaycommon.RelayInfo, apiErr *types
 	return !IsViolationFeeCode(apiErr.GetErrorCode())
 }
 
-// interruptedStreamQuota 用当天平均缓存率与平均输出 token 估算流中断费用。
-// 缓存部分完全不计费，只按真实输入 token 与估算输出 token 计价。
-func interruptedStreamQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, inputTokens int) (quota int, realInputTokens int, avgOutputTokens int, ok bool) {
+// interruptedStreamQuota 估算流中断费用：输入 token 按平台计算值全额按输入单价计费
+// （不区分缓存、不做缓存折扣），输出 token 按用户当天平均每请求输出量估算；
+// 费用 = token 数 × 单价 × 倍率（由 calculateTextQuotaSummary 按模型倍率、分组倍率与
+// 输出倍率计算）。
+func interruptedStreamQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, inputTokens int) (quota int, billedInputTokens int, avgOutputTokens int, ok bool) {
 	if inputTokens <= 0 {
 		return 0, 0, 0, false
 	}
-	cacheRate, avgOutputTokens := GetUserDailyUsageAverages(relayInfo.UserId)
-	cachedTokens := common.QuotaRound(float64(inputTokens) * cacheRate)
-	if cachedTokens < 0 {
-		cachedTokens = 0
-	} else if cachedTokens > inputTokens {
-		cachedTokens = inputTokens
-	}
-	realInputTokens = inputTokens - cachedTokens
-	if realInputTokens <= 0 && avgOutputTokens <= 0 {
-		return 0, 0, 0, false
-	}
+	avgOutputTokens = GetUserDailyUsageAverageOutputTokens(relayInfo.UserId)
 
-	// CachedTokens 保持 0：缓存部分不计费，而不是按 CacheRatio 打折。
+	// 不填缓存相关字段：全部输入 token 都按输入单价计费，不按缓存折扣。
 	usage := &dto.Usage{
-		PromptTokens:     realInputTokens,
+		PromptTokens:     inputTokens,
 		CompletionTokens: avgOutputTokens,
-		TotalTokens:      realInputTokens + avgOutputTokens,
+		TotalTokens:      inputTokens + avgOutputTokens,
 	}
 	summary := calculateTextQuotaSummary(ctx, relayInfo, usage)
 	if snap := relayInfo.TieredBillingSnapshot; snap != nil {
 		usedVars := billingexpr.UsedVars(snap.ExprString)
 		params := BuildTieredTokenParams(usage, summary.IsClaudeUsageSemantic, usedVars)
-		// 档位按完整输入上下文长度判定（含缓存部分），不能只用扣缓存后的真实输入。
+		// 档位按完整输入上下文长度判定。
 		params.Len = float64(inputTokens)
 		if tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, params); tieredOk {
 			summary.Quota = composeTieredTextQuota(relayInfo, summary, tieredQuota, tieredRes)
 		}
 	}
-	// 需求公式只含真实输入与平均输出两项，工具调用附加费不计入中断估算。
+	// 需求公式只含输入与平均输出两项，工具调用附加费不计入中断估算。
 	summary.Quota -= common.QuotaFromDecimal(summary.ToolCallSurchargeQuota)
 	if summary.Quota < 0 {
 		summary.Quota = 0
@@ -108,7 +100,7 @@ func interruptedStreamQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, 
 	if summary.Quota <= 0 {
 		return 0, 0, 0, false
 	}
-	return summary.Quota, realInputTokens, avgOutputTokens, true
+	return summary.Quota, inputTokens, avgOutputTokens, true
 }
 
 // ChargeStreamInterruptBillingIfNeeded 在流式请求中断时按估算用量直接结算扣费。

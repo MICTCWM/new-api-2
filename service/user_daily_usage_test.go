@@ -7,19 +7,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestUserDailyUsageAverages(t *testing.T) {
+func TestUserDailyUsageAverageOutputTokens(t *testing.T) {
 	const userId = 990001
-	observeUserDailyUsage(userId, 1000, 400, 500)
-	observeUserDailyUsage(userId, 1000, 100, 100)
+	observeUserDailyUsage(userId, 2000, 500)
+	observeUserDailyUsage(userId, 2000, 100)
+	// 零输出但有输入的请求也计入请求数，避免均值虚高。
+	observeUserDailyUsage(userId, 100, 0)
 
-	cacheRate, avgOutputTokens := GetUserDailyUsageAverages(userId)
-	require.InDelta(t, 0.25, cacheRate, 1e-9)
-	require.Equal(t, 300, avgOutputTokens)
+	require.Equal(t, 200, GetUserDailyUsageAverageOutputTokens(userId))
 }
 
-func TestUserDailyUsageAveragesResetsNextDay(t *testing.T) {
+func TestUserDailyUsageAverageOutputTokensResetsNextDay(t *testing.T) {
 	const userId = 990002
-	observeUserDailyUsage(userId, 1000, 500, 200)
+	observeUserDailyUsage(userId, 1000, 200)
 
 	value, ok := userDailyUsageStore.Load(userId)
 	require.True(t, ok)
@@ -28,12 +28,8 @@ func TestUserDailyUsageAveragesResetsNextDay(t *testing.T) {
 	entry.day = time.Now().AddDate(0, 0, -1).Format("2006-01-02")
 	entry.mu.Unlock()
 
-	cacheRate, avgOutputTokens := GetUserDailyUsageAverages(userId)
-	require.Zero(t, cacheRate)
-	require.Zero(t, avgOutputTokens)
+	require.Zero(t, GetUserDailyUsageAverageOutputTokens(userId))
 
-	observeUserDailyUsage(userId, 200, 50, 40)
-	cacheRate, avgOutputTokens = GetUserDailyUsageAverages(userId)
-	require.InDelta(t, 0.25, cacheRate, 1e-9)
-	require.Equal(t, 40, avgOutputTokens)
+	observeUserDailyUsage(userId, 200, 40)
+	require.Equal(t, 40, GetUserDailyUsageAverageOutputTokens(userId))
 }
