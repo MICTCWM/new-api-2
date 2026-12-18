@@ -15,6 +15,7 @@ import (
 
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -232,15 +233,17 @@ func TestStreamScannerHandler_ClientCancelAbortsUpstreamAndReturns(t *testing.T)
 
 	resp := &http.Response{Body: pr}
 	info := &relaycommon.RelayInfo{
+		RelayFormat: types.RelayFormatOpenAI,
 		DisablePing: true,
 		ChannelMeta: &relaycommon.ChannelMeta{},
 	}
 
 	var count atomic.Int64
+	var scanErr *types.NewAPIError
 	firstHandled := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
-		StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {
+		scanErr = StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {
 			count.Add(1)
 			_ = StringData(c, data)
 			if data == "first" {
@@ -278,9 +281,54 @@ func TestStreamScannerHandler_ClientCancelAbortsUpstreamAndReturns(t *testing.T)
 	require.NotNil(t, info.StreamStatus)
 	assert.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason)
 
+	// 已产出内容后客户端断开必须返回可识别的中断错误：controller 据此走统一的
+	// 流中断计费（本地输入全额 + 日均输出），而不是各渠道成功态 fallback。
+	require.NotNil(t, scanErr)
+	assert.Equal(t, types.ErrorCodeClientCanceled, scanErr.GetErrorCode())
+	assert.True(t, types.IsSkipRetryError(scanErr))
+	assert.False(t, types.IsRecordErrorLog(scanErr))
+
 	body := recorder.Body.String()
 	assert.Contains(t, body, "first")
 	assert.NotContains(t, body, "second")
+}
+
+func TestStreamScannerHandler_ClientCancelBeforeContentStillReturnsNil(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	pr, pw := io.Pipe()
+	t.Cleanup(func() {
+		_ = pr.Close()
+		_ = pw.Close()
+	})
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
+
+	resp := &http.Response{Body: pr}
+	info := &relaycommon.RelayInfo{
+		RelayFormat: types.RelayFormatOpenAI,
+		DisablePing: true,
+		ChannelMeta: &relaycommon.ChannelMeta{},
+	}
+
+	done := make(chan *types.NewAPIError, 1)
+	go func() {
+		done <- StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {})
+	}()
+
+	cancel()
+
+	select {
+	case scanErr := <-done:
+		assert.Nil(t, scanErr, "zero-output client cancel keeps existing success-path billing")
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler did not return after client disconnect")
+	}
+	require.NotNil(t, info.StreamStatus)
+	assert.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason)
 }
 
 // ---------- Ping tests ----------

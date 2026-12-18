@@ -126,6 +126,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	defer func() {
 		if newAPIError != nil {
+			if types.IsClientCanceledError(newAPIError) {
+				// 客户端已断开：不写响应，也不落错误日志；中断计费由下方独立 defer 结算。
+				logger.LogInfo(c, fmt.Sprintf("relay stream canceled by client: %s", common.LocalLogPreview(newAPIError.Error())))
+				return
+			}
 			if newAPIError.RewriteUpstream429 {
 				newAPIError.StatusCode = http.StatusTooManyRequests
 			}
@@ -577,6 +582,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			releaseChannelConcurrency(c, channel, channelConcurrencySlotReserved)
 			channelConcurrencyReserved = false
 		}
+		if newAPIError != nil && types.IsClientCanceledError(newAPIError) {
+			// 客户端已断开：不重试、不切兜底渠道、不记渠道失败；保留中断快照
+			// 交给 defer 中的 ChargeStreamInterruptBillingIfNeeded 按估算结算。
+			relayInfo.LastError = newAPIError
+			break
+		}
 		if newAPIError != nil &&
 			upstreamStatusCode(newAPIError) == http.StatusTooManyRequests &&
 			newAPIError.GetErrorCode() != types.ErrorCodeChannelRateLimited &&
@@ -971,7 +982,7 @@ func shouldAttributeCommandGoFailure(c *gin.Context, err *types.NewAPIError) boo
 		return false
 	}
 	switch err.GetErrorCode() {
-	case types.ErrorCodeConvertRequestFailed, types.ErrorCodeInvalidRequest:
+	case types.ErrorCodeConvertRequestFailed, types.ErrorCodeInvalidRequest, types.ErrorCodeClientCanceled:
 		return false
 	}
 	if c.Request != nil && c.Request.Context().Err() != nil {
@@ -995,6 +1006,9 @@ func shouldRetryAfterFastFirstToken(c *gin.Context, info *relaycommon.RelayInfo,
 		return false
 	}
 	if openaiErr == nil || retryTimes <= 0 {
+		return false
+	}
+	if types.IsClientCanceledError(openaiErr) {
 		return false
 	}
 	if c.Request != nil && c.Request.Context().Err() != nil {
@@ -1021,6 +1035,9 @@ func shouldRetryAfterFastFirstToken(c *gin.Context, info *relaycommon.RelayInfo,
 
 func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) bool {
 	if openaiErr == nil {
+		return false
+	}
+	if types.IsClientCanceledError(openaiErr) {
 		return false
 	}
 	channelType := common.GetContextKeyInt(c, constant.ContextKeyChannelType)

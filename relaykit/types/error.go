@@ -67,6 +67,10 @@ const (
 	ErrorCodeReadRequestBodyFailed ErrorCode = "read_request_body_failed"
 	ErrorCodeConvertRequestFailed  ErrorCode = "convert_request_failed"
 	ErrorCodeAccessDenied          ErrorCode = "access_denied"
+	// ErrorCodeClientCanceled marks a request abandoned by the downstream
+	// client. For streams that already produced output it routes into the
+	// unified interrupted-stream billing path instead of per-channel fallback.
+	ErrorCodeClientCanceled ErrorCode = "client_canceled"
 
 	// request error
 	ErrorCodeBadRequestBody ErrorCode = "bad_request_body"
@@ -393,6 +397,10 @@ func IsSkipRetryError(err *NewAPIError) bool {
 	}
 
 	return err.skipRetry
+}
+
+func IsClientCanceledError(err *NewAPIError) bool {
+	return err != nil && err.errorCode == ErrorCodeClientCanceled
 }
 
 func ErrOptionWithSkipRetry() NewAPIErrorOptions {

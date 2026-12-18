@@ -47,6 +47,21 @@ func TestShouldAttributeCommandGoFailure(t *testing.T) {
 		types.NewErrorWithStatusCode(errors.New("client gone"), types.ErrorCodeDoRequestFailed, http.StatusBadGateway)))
 }
 
+func TestClientCanceledStreamErrorNeverRetriesOrAttributes(t *testing.T) {
+	canceledErr := types.NewErrorWithStatusCode(
+		errors.New("client disconnected after stream output started"),
+		types.ErrorCodeClientCanceled,
+		499,
+		types.ErrOptionWithSkipRetry(),
+		types.ErrOptionWithNoRecordErrorLog(),
+	)
+	require.True(t, types.IsClientCanceledError(canceledErr))
+	assert.False(t, types.IsRecordErrorLog(canceledErr))
+	assert.False(t, shouldAttributeCommandGoFailure(newAttributionContext(t, false), canceledErr))
+	assert.False(t, shouldRetry(newAttributionContext(t, false), canceledErr, 3))
+	assert.False(t, shouldRetry(newShouldRetryTestContext(t, 62, false), canceledErr, 3))
+}
+
 func TestCommandGoAttemptRecordFailureNilSafeOnlyWhenNoAccount(t *testing.T) {
 	// A nil attempt account must remain a no-op (non-Command Go channels).
 	require.NotPanics(t, func() {

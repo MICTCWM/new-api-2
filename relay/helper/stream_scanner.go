@@ -374,6 +374,14 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		return emptyErr
 	}
 
+	// 客户端在已产出内容后断开：统一返回可识别的中断错误，让 controller 走
+	// 流中断计费（本地输入 token 全额计费、输出按当天平均估算），不再落到
+	// 各渠道各自的成功态本地文本兜底口径。
+	if clientGoneErr := clientGoneStreamInterruptError(c, info); clientGoneErr != nil {
+		logger.LogInfo(c, fmt.Sprintf("stream ended: %s, billing as interrupted stream", info.StreamStatus.Summary()))
+		return clientGoneErr
+	}
+
 	// Flush any text still held back by the response rewriter. Protocols whose
 	// terminal event triggers a flush (Claude / Responses / Gemini) already
 	// drained the buffer; this covers OpenAI chat and truncated streams. The
@@ -440,6 +448,48 @@ func emptyStreamResponseError(c *gin.Context, info *relaycommon.RelayInfo) *type
 
 	resetUncommittedStreamHeaders(c)
 	return types.NewErrorWithStatusCode(err, types.ErrorCodeEmptyResponse, statusCode)
+}
+
+// clientGoneStreamInterruptError 将“已产出内容后客户端断开”的流标记为中断计费错误。
+// 只在支持流中断计费的文本协议上返回；媒体流与零输出断开保持既有行为。
+func clientGoneStreamInterruptError(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+	if info == nil || info.StreamStatus == nil {
+		return nil
+	}
+	status := info.StreamStatus
+	if !status.HasContentDelta() && !status.HasReasoningDelta() {
+		return nil
+	}
+	switch info.GetFinalRequestRelayFormat() {
+	case types.RelayFormatOpenAI,
+		types.RelayFormatClaude,
+		types.RelayFormatGemini,
+		types.RelayFormatOpenAIResponses,
+		types.RelayFormatOpenAIResponsesCompaction:
+	default:
+		return nil
+	}
+
+	clientGone := status.EndReason == relaycommon.StreamEndReasonClientGone
+	if !clientGone {
+		// 写回客户端失败（handler_stop）或 ping 失败（ping_fail）时，客户端上下文
+		// 可能已经先取消而主循环还没观察到；只有上下文也取消才按客户端断开处理。
+		if status.EndReason != relaycommon.StreamEndReasonHandlerStop &&
+			status.EndReason != relaycommon.StreamEndReasonPingFail {
+			return nil
+		}
+		if !requestContextDone(c) {
+			return nil
+		}
+	}
+
+	return types.NewErrorWithStatusCode(
+		fmt.Errorf("client disconnected after stream output started: %w", context.Canceled),
+		types.ErrorCodeClientCanceled,
+		499, // nginx convention: client closed request
+		types.ErrOptionWithSkipRetry(),
+		types.ErrOptionWithNoRecordErrorLog(),
+	)
 }
 
 func isEmptyStreamEnd(status *relaycommon.StreamStatus) bool {
