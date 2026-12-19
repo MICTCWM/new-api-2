@@ -38,9 +38,11 @@ import { useAuthStore } from '@/stores/auth-store'
 import { ModelsChartPreferences } from './components/models/models-chart-preferences'
 import { ModelsFilter } from './components/models/models-filter-dialog'
 import { OverviewDashboard } from './components/overview/overview-dashboard'
+import { DashboardTimeRangeSelect } from './components/time-range-select'
 import { DEFAULT_TIME_GRANULARITY } from './constants'
 import {
   buildDefaultDashboardFilters,
+  buildTimeRangePresetFilters,
   getDefaultDays,
   getSavedChartPreferences,
   getSavedGranularity,
@@ -54,6 +56,7 @@ import {
 import type {
   DashboardChartPreferences,
   DashboardFilters,
+  DashboardTimeRangePreset,
   QuotaDataItem,
   UserChartsFilters,
 } from './types'
@@ -226,6 +229,16 @@ export function Dashboard() {
     setModelFilters(buildDefaultDashboardFilters(chartPreferences))
   }, [chartPreferences])
 
+  const handleTimeRangeChange = useCallback(
+    (preset: DashboardTimeRangePreset) => {
+      setModelFilters((prev) => ({
+        ...prev,
+        ...buildTimeRangePresetFilters(preset),
+      }))
+    },
+    []
+  )
+
   const handleDataUpdate = useCallback(
     (data: QuotaDataItem[], loading: boolean) => {
       setModelData(data)
@@ -266,6 +279,10 @@ export function Dashboard() {
   const modelActions =
     activeSection === 'models' ? (
       <>
+        <DashboardTimeRangeSelect
+          value={modelFilters.timeRangePreset}
+          onChange={handleTimeRangeChange}
+        />
         <ModelsChartPreferences
           preferences={chartPreferences}
           onPreferencesChange={handleChartPreferencesChange}
@@ -281,6 +298,10 @@ export function Dashboard() {
   const flowActions =
     activeSection === 'flow' ? (
       <>
+        <DashboardTimeRangeSelect
+          value={modelFilters.timeRangePreset}
+          onChange={handleTimeRangeChange}
+        />
         <Tooltip>
           <TooltipTrigger
             render={

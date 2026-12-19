@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { DashboardChartPreferences, DashboardFilters } from './types'
+import type {
+  DashboardChartPreferences,
+  DashboardFilters,
+  DashboardTimeRangePreset,
+} from './types'
 
 export const TIME_GRANULARITY_STORAGE_KEY = 'data_export_default_time'
 export const DASHBOARD_CHART_PREFERENCES_STORAGE_KEY =
@@ -27,9 +31,24 @@ export const MAX_CHART_TREND_POINTS = 7
 export const DEFAULT_DASHBOARD_CHART_PREFERENCES: DashboardChartPreferences = {
   consumptionDistributionChart: 'bar',
   modelAnalyticsChart: 'trend',
-  defaultTimeRangeDays: 1,
   defaultTimeGranularity: DEFAULT_TIME_GRANULARITY,
 }
+
+export const DEFAULT_DASHBOARD_TIME_RANGE_PRESET: DashboardTimeRangePreset =
+  'today'
+
+export const DASHBOARD_TIME_RANGE_OPTIONS = [
+  { value: 'today', label: 'Today', granularity: 'hour' },
+  { value: 'yesterday', label: 'Yesterday', granularity: 'hour' },
+  { value: 'last24h', label: '1 Day', granularity: 'hour' },
+  { value: 'last7d', label: '7 Days', granularity: 'day' },
+  { value: 'last14d', label: '14 Days', granularity: 'day' },
+  { value: 'last30d', label: '30 Days', granularity: 'week' },
+] as const satisfies readonly {
+  value: DashboardTimeRangePreset
+  label: string
+  granularity: 'hour' | 'day' | 'week'
+}[]
 
 export const TIME_RANGE_BY_GRANULARITY = {
   hour: 1,

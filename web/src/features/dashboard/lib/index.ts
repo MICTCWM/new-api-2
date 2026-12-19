@@ -22,9 +22,12 @@ export {
   getSavedGranularity,
   saveGranularity,
   getDefaultDays,
+  getDashboardTimeRange,
+  getDashboardTimeRangeGranularity,
   getSavedChartPreferences,
   saveChartPreferences,
   buildDefaultDashboardFilters,
+  buildTimeRangePresetFilters,
 } from './filters'
 export {
   getLatencyColorClass,

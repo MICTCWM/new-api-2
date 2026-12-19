@@ -18,20 +18,27 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import {
   DASHBOARD_CHART_PREFERENCES_STORAGE_KEY,
+  DASHBOARD_TIME_RANGE_OPTIONS,
   DEFAULT_DASHBOARD_CHART_PREFERENCES,
+  DEFAULT_DASHBOARD_TIME_RANGE_PRESET,
   DEFAULT_TIME_GRANULARITY,
   EMPTY_DASHBOARD_FILTERS,
   TIME_GRANULARITY_STORAGE_KEY,
-  TIME_RANGE_PRESETS,
   TIME_RANGE_BY_GRANULARITY,
 } from '@/features/dashboard/constants'
 import type {
   ConsumptionDistributionChartType,
   DashboardChartPreferences,
   DashboardFilters,
+  DashboardTimeRangePreset,
   ModelAnalyticsChartTab,
 } from '@/features/dashboard/types'
-import { getRollingDateRange, type TimeGranularity } from '@/lib/time'
+import {
+  getEndOfDay,
+  getRollingDateRange,
+  getStartOfDay,
+  type TimeGranularity,
+} from '@/lib/time'
 
 function isTimeGranularity(value: unknown): value is TimeGranularity {
   return value === 'hour' || value === 'day' || value === 'week'
@@ -53,10 +60,6 @@ function isModelAnalyticsChartTab(
   value: unknown
 ): value is ModelAnalyticsChartTab {
   return value === 'trend' || value === 'proportion' || value === 'top'
-}
-
-function isTimeRangePresetDays(value: unknown): value is number {
-  return TIME_RANGE_PRESETS.some((preset) => preset.days === value)
 }
 
 export function cleanFilters<T extends Record<string, unknown>>(
@@ -113,9 +116,6 @@ export function getSavedChartPreferences(): DashboardChartPreferences {
       modelAnalyticsChart: isModelAnalyticsChartTab(parsed.modelAnalyticsChart)
         ? parsed.modelAnalyticsChart
         : fallbackPreferences.modelAnalyticsChart,
-      defaultTimeRangeDays: isTimeRangePresetDays(parsed.defaultTimeRangeDays)
-        ? parsed.defaultTimeRangeDays
-        : fallbackPreferences.defaultTimeRangeDays,
       defaultTimeGranularity: isTimeGranularity(parsed.defaultTimeGranularity)
         ? parsed.defaultTimeGranularity
         : fallbackPreferences.defaultTimeGranularity,
@@ -136,19 +136,80 @@ export function saveChartPreferences(
 }
 
 export function getDefaultDays(granularity?: TimeGranularity): number {
-  if (!granularity) return getSavedChartPreferences().defaultTimeRangeDays
+  if (!granularity) {
+    return TIME_RANGE_BY_GRANULARITY[DEFAULT_TIME_GRANULARITY]
+  }
   return TIME_RANGE_BY_GRANULARITY[getSavedGranularity(granularity)]
+}
+
+export function getDashboardTimeRangeGranularity(
+  preset: DashboardTimeRangePreset
+): TimeGranularity {
+  return (
+    DASHBOARD_TIME_RANGE_OPTIONS.find((option) => option.value === preset)
+      ?.granularity ?? DEFAULT_TIME_GRANULARITY
+  )
+}
+
+/**
+ * Build the actual time window for a dashboard range preset.
+ * - today: local 00:00 today -> now
+ * - yesterday: local 00:00 yesterday -> 23:59:59.999 yesterday
+ * - last24h / 7d / 14d / 30d: rolling windows ending at `now`
+ */
+export function getDashboardTimeRange(
+  preset: DashboardTimeRangePreset,
+  now: Date = new Date()
+): { start: Date; end: Date } {
+  switch (preset) {
+    case 'today':
+      return { start: getStartOfDay(now), end: new Date(now) }
+    case 'yesterday': {
+      const yesterday = new Date(now)
+      yesterday.setDate(yesterday.getDate() - 1)
+      return {
+        start: getStartOfDay(yesterday),
+        end: getEndOfDay(yesterday),
+      }
+    }
+    case 'last24h':
+      return getRollingDateRange(1, now)
+    case 'last7d':
+      return getRollingDateRange(7, now)
+    case 'last14d':
+      return getRollingDateRange(14, now)
+    case 'last30d':
+      return getRollingDateRange(30, now)
+  }
+}
+
+export function buildTimeRangePresetFilters(
+  preset: DashboardTimeRangePreset,
+  options: { now?: Date; granularity?: TimeGranularity } = {}
+): Required<
+  Pick<
+    DashboardFilters,
+    'start_timestamp' | 'end_timestamp' | 'time_granularity' | 'timeRangePreset'
+  >
+> {
+  const { start, end } = getDashboardTimeRange(preset, options.now)
+  return {
+    start_timestamp: start,
+    end_timestamp: end,
+    time_granularity:
+      options.granularity ?? getDashboardTimeRangeGranularity(preset),
+    timeRangePreset: preset,
+  }
 }
 
 export function buildDefaultDashboardFilters(
   preferences: DashboardChartPreferences = getSavedChartPreferences()
 ): DashboardFilters {
-  const { start, end } = getRollingDateRange(preferences.defaultTimeRangeDays)
   return {
     ...EMPTY_DASHBOARD_FILTERS,
-    start_timestamp: start,
-    end_timestamp: end,
-    time_granularity: preferences.defaultTimeGranularity,
+    ...buildTimeRangePresetFilters(DEFAULT_DASHBOARD_TIME_RANGE_PRESET, {
+      granularity: preferences.defaultTimeGranularity,
+    }),
   }
 }
 

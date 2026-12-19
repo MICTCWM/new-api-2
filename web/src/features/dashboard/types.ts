@@ -184,10 +184,19 @@ export interface UptimeGroupResult {
 // Dashboard Filter Types
 // ============================================================================
 
+export type DashboardTimeRangePreset =
+  | 'today'
+  | 'yesterday'
+  | 'last24h'
+  | 'last7d'
+  | 'last14d'
+  | 'last30d'
+
 export interface DashboardFilters {
   start_timestamp?: Date
   end_timestamp?: Date
   time_granularity?: TimeGranularity
+  timeRangePreset?: DashboardTimeRangePreset
   username?: string
 }
 
@@ -198,7 +207,6 @@ export type ModelAnalyticsChartTab = 'trend' | 'proportion' | 'top'
 export interface DashboardChartPreferences {
   consumptionDistributionChart: ConsumptionDistributionChartType
   modelAnalyticsChart: ModelAnalyticsChartTab
-  defaultTimeRangeDays: number
   defaultTimeGranularity: TimeGranularity
 }
 
