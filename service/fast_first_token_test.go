@@ -74,15 +74,19 @@ func TestRewriteStreamChunkImmediateSkipsHoldBack(t *testing.T) {
 }
 
 func TestRewriteStreamChunkImmediateWithoutRewriter(t *testing.T) {
-	// 没有安装改写器时，普通通道原样返回 handled=false；立即通道必须保证占位帧
-	// 仍能写出（否则“快速首字”在默认配置下会静默失效）。
+	// 没有安装改写器时，普通通道和立即通道都必须返回由响应规范化接管的帧，
+	// 保证占位帧在默认配置下也能立即写出 gateway id 与标准 null 字段。
 	c := ginJSONContext(t, "/v1/chat/completions", "{}")
 	c.Set("original_model", "req-model")
 
 	chunk := `{"id":"chatcmpl-1","object":"chat.completion.chunk","model":"req-model","choices":[{"index":0,"delta":{"reasoning_content":"The "}}]}`
 
-	_, handled := RewriteStreamChunk(c, chunk)
-	require.False(t, handled)
-	_, immediateHandled := RewriteStreamChunkImmediate(c, chunk)
-	require.False(t, immediateHandled, "无改写时由调用方原样写 data:")
+	frames, handled := RewriteStreamChunk(c, chunk)
+	require.True(t, handled)
+	require.Len(t, frames, 1)
+	immediateFrames, immediateHandled := RewriteStreamChunkImmediate(c, chunk)
+	require.True(t, immediateHandled, "立即通道必须能直接写出规范化后的占位帧")
+	require.Len(t, immediateFrames, 1)
+	require.Equal(t, GetGatewayResponseID(c), gjson.Get(immediateFrames[0].JSON, "id").String())
+	require.Equal(t, "The ", gjson.Get(immediateFrames[0].JSON, "choices.0.delta.reasoning_content").String())
 }

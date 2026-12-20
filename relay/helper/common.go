@@ -247,8 +247,7 @@ func WssError(c *gin.Context, ws *websocket.Conn, openaiError types.OpenAIError)
 }
 
 func GetResponseID(c *gin.Context) string {
-	logID := c.GetString(common.RequestIdKey)
-	return fmt.Sprintf("chatcmpl-%s", logID)
+	return service.GetGatewayResponseID(c)
 }
 
 func GetLocalRealtimeID(c *gin.Context) string {

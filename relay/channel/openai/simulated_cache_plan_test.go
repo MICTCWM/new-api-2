@@ -101,8 +101,9 @@ func TestOpenaiHandlerNonStreamInjectsPlan(t *testing.T) {
 	assert.False(t, gjson.Get(body, "usage.claude_cache_creation_5_m_tokens").Exists())
 	assert.False(t, gjson.Get(body, "usage.claude_cache_creation_1_h_tokens").Exists())
 
-	// 未知字段保留。
-	assert.Equal(t, "chatcmpl_1", gjson.Get(body, "id").String())
+	// 未知字段保留；响应 id 固定为网关按请求生成的 id。
+	assert.Regexp(t, `^chatcmpl-[A-Za-z0-9]{24}$`, gjson.Get(body, "id").String())
+	assert.NotEqual(t, "chatcmpl_1", gjson.Get(body, "id").String())
 	assert.Equal(t, "oai_001", gjson.Get(body, "vendor_meta.trace_id").String())
 
 	// 返回给结算的 usage 同源。
@@ -113,14 +114,24 @@ func TestOpenaiHandlerNonStreamInjectsPlan(t *testing.T) {
 	assert.Equal(t, 40, usage.ClaudeCacheCreation1hTokens)
 }
 
-// B. plan 为 nil：非流式响应字节与基线逐字节一致。
+// B. plan 为 nil：除响应 id 与标准 null 字段外，usage 与业务字段保持上游原值。
 func TestOpenaiHandlerNonStreamPlanNilKeepsBytes(t *testing.T) {
 	c, recorder, resp, info := newOpenAIPlanTestContext(t, openaiNonStreamBody, false, types.RelayFormatOpenAI)
 
 	usage, err := OpenaiHandler(c, info, resp)
 	require.Nil(t, err)
 	require.NotNil(t, usage)
-	assert.Equal(t, openaiNonStreamBody, recorder.Body.String())
+
+	body := recorder.Body.String()
+	assert.Equal(t, "hello", gjson.Get(body, "choices.0.message.content").String())
+	assert.Equal(t, "oai_001", gjson.Get(body, "vendor_meta.trace_id").String())
+	assert.EqualValues(t, 1010, gjson.Get(body, "usage.total_tokens").Int())
+	assert.Regexp(t, `^chatcmpl-[A-Za-z0-9]{24}$`, gjson.Get(body, "id").String())
+	assert.NotEqual(t, "chatcmpl_1", gjson.Get(body, "id").String())
+	assert.True(t, gjson.Get(body, "service_tier").Exists())
+	assert.True(t, gjson.Get(body, "system_fingerprint").Exists())
+	assert.True(t, gjson.Get(body, "choices.0.logprobs").Exists())
+	assert.True(t, gjson.Get(body, "choices.0.message.refusal").Exists())
 }
 
 // C. 真实上游已有缓存值：真实值优先，plan 不生效，响应保持上游原值。
@@ -132,7 +143,12 @@ func TestOpenaiHandlerNonStreamRealUpstreamKept(t *testing.T) {
 	require.Nil(t, err)
 	require.NotNil(t, usage)
 
-	assert.Equal(t, body, recorder.Body.String())
+	got := recorder.Body.String()
+	assert.Equal(t, "hi", gjson.Get(got, "choices.0.message.content").String())
+	assert.EqualValues(t, 500, gjson.Get(got, "usage.prompt_tokens_details.cached_tokens").Int())
+	assert.EqualValues(t, 300, gjson.Get(got, "usage.prompt_tokens_details.cache_write_tokens").Int())
+	assert.Regexp(t, `^chatcmpl-[A-Za-z0-9]{24}$`, gjson.Get(got, "id").String())
+	assert.NotEqual(t, "chatcmpl_2", gjson.Get(got, "id").String())
 	assert.Equal(t, 500, usage.PromptTokensDetails.CachedTokens)
 	assert.Equal(t, 300, usage.PromptTokensDetails.CacheWriteTokens)
 }
@@ -192,8 +208,27 @@ func TestOaiStreamHandlerPlanNilKeepsBytes(t *testing.T) {
 	require.Nil(t, err)
 	require.NotNil(t, usage)
 
-	// 逐帧比较（框架会在帧间补空行，不逐字节比较整段 SSE）。
-	assert.Equal(t, openaiPlanDataFrames(openaiStreamBody()), openaiPlanDataFrames(recorder.Body.String()))
+	// 帧数、内容与 usage 保持上游语义；所有帧共用网关 id 并补齐标准 null 字段。
+	gotFrames := openaiPlanDataFrames(recorder.Body.String())
+	wantFrames := openaiPlanDataFrames(openaiStreamBody())
+	require.Len(t, gotFrames, len(wantFrames))
+	gatewayID := ""
+	for i, frame := range gotFrames {
+		if frame == "[DONE]" {
+			assert.Equal(t, wantFrames[i], frame)
+			continue
+		}
+		assert.EqualValues(t, gjson.Get(wantFrames[i], "usage.total_tokens").Int(), gjson.Get(frame, "usage.total_tokens").Int())
+		assert.Equal(t, gjson.Get(wantFrames[i], "choices.0.delta.content").String(), gjson.Get(frame, "choices.0.delta.content").String())
+		assert.Regexp(t, `^chatcmpl-[A-Za-z0-9]{24}$`, gjson.Get(frame, "id").String())
+		if gatewayID == "" {
+			gatewayID = gjson.Get(frame, "id").String()
+		} else {
+			assert.Equal(t, gatewayID, gjson.Get(frame, "id").String())
+		}
+		assert.True(t, gjson.Get(frame, "service_tier").Exists())
+		assert.True(t, gjson.Get(frame, "system_fingerprint").Exists())
+	}
 }
 
 // F. OpenAI 上游 → Claude 格式（非流式）：转换前已按 openai 语义注入 usage，

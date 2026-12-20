@@ -95,6 +95,7 @@ func InstallResponseRewriter(c *gin.Context, info *relaycommon.RelayInfo) {
 	if c == nil || info == nil {
 		return
 	}
+	installResponseProtocol(c, info.RelayFormat)
 	c.Set(responseRewriterContextKey, buildResponseRewriter(c, info))
 }
 
@@ -192,6 +193,10 @@ func RewriteStreamChunk(c *gin.Context, data string) ([]ResponseRewriteFrame, bo
 			hideThinking = false
 		}
 	}
+	if normalized, changed := normalizeOpenAIChatResponse(c, data); changed {
+		data = normalized
+		owned = true
+	}
 	rewriter := getResponseRewriter(c)
 	if rewriter == nil {
 		if owned || hideThinking {
@@ -241,6 +246,10 @@ func RewriteStreamChunkImmediate(c *gin.Context, data string) ([]ResponseRewrite
 			owned = true
 		}
 	}
+	if normalized, changed := normalizeOpenAIChatResponse(c, data); changed {
+		data = normalized
+		owned = true
+	}
 	rewriter := getResponseRewriter(c)
 	if rewriter == nil {
 		if owned {
@@ -283,9 +292,10 @@ func RewriteResponseBody(c *gin.Context, data []byte) []byte {
 		stripped, changed := stripChatThinkingFields(string(data))
 		if changed {
 			data = common.StringToByteSlice(stripped)
-		} else if rewriter == nil {
-			return data
 		}
+	}
+	if normalized, changed := normalizeOpenAIChatResponse(c, string(data)); changed {
+		data = common.StringToByteSlice(normalized)
 	}
 	if rewriter == nil {
 		return data

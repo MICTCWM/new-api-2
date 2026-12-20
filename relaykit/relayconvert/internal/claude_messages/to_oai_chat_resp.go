@@ -1,7 +1,6 @@
 package claudemessages
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -105,7 +104,7 @@ func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCo
 func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextResponse {
 	choices := make([]dto.OpenAITextResponseChoice, 0)
 	fullTextResponse := dto.OpenAITextResponse{
-		Id:      fmt.Sprintf("chatcmpl-%s", kitutil.GetUUID()),
+		Id:      kitutil.NewChatCompletionID(),
 		Object:  "chat.completion",
 		Created: kitutil.GetTimestamp(),
 	}
@@ -120,7 +119,9 @@ func ResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.OpenAITextRe
 	tools := make([]dto.ToolCallResponse, 0)
 	thinkingContent := ""
 
-	fullTextResponse.Id = claudeResponse.Id
+	if claudeResponse.Id != "" {
+		fullTextResponse.Id = claudeResponse.Id
+	}
 	for _, message := range claudeResponse.Content {
 		switch message.Type {
 		case "tool_use":

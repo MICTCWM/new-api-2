@@ -5,7 +5,6 @@ package helper
 
 import (
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -198,7 +197,8 @@ func TestBuildFastFirstTokenChunk(t *testing.T) {
 	state.ObserveChatChunk(`{"id":"chatcmpl-upstream","object":"chat.completion.chunk","created":1796870074,"model":"deepseek-v4.1-flash-1017"}`)
 
 	chunk := BuildFastFirstTokenChunk(c, info, state)
-	require.Equal(t, "chatcmpl-upstream", chunk.Id)
+	require.Regexp(t, `^chatcmpl-[A-Za-z0-9]{24}$`, chunk.Id)
+	require.NotEqual(t, "chatcmpl-upstream", chunk.Id)
 	require.Equal(t, int64(1796870074), chunk.Created)
 	require.Equal(t, "deepseek-v4.1-flash-1017", chunk.Model)
 	require.Equal(t, "chat.completion.chunk", chunk.Object)
@@ -213,7 +213,7 @@ func TestBuildFastFirstTokenChunk(t *testing.T) {
 	// 未观测到上游首帧时，用网关请求号兜底，而不是空 id。
 	c2, _ := newFastFirstTokenTestContext()
 	chunk2 := BuildFastFirstTokenChunk(c2, info, relaycommon.NewFastFirstTokenState("User", time.Now()))
-	require.True(t, strings.HasPrefix(chunk2.Id, "chatcmpl-"))
+	require.Regexp(t, `^chatcmpl-[A-Za-z0-9]{24}$`, chunk2.Id)
 	require.Equal(t, "User ", chunk2.Choices[0].Delta.GetReasoningContent())
 	require.Equal(t, "deepseek-v4.1-flash", chunk2.Model)
 

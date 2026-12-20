@@ -105,7 +105,7 @@ func ollamaStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	scanner := helper.NewStreamScanner(resp.Body)
 	usage := &dto.Usage{}
 	var model = info.UpstreamModelName
-	var responseId = common.GetUUID()
+	var responseId = helper.GetResponseID(c)
 	var created = time.Now().Unix()
 	var toolCallIndex int
 	start := helper.GenerateStartEmptyResponse(responseId, created, model, nil)
@@ -322,7 +322,7 @@ func ollamaChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 		msg.ReasoningContent = &rc
 	}
 	full := dto.OpenAITextResponse{
-		Id:      common.GetUUID(),
+		Id:      helper.GetResponseID(c),
 		Model:   model,
 		Object:  "chat.completion",
 		Created: created,

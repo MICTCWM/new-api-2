@@ -799,7 +799,7 @@ func convertOAIChatResponseToOAIResponses(_ context.Context, _ convmeta.Meta, re
 	}
 	id := strings.TrimSpace(chatResponse.Id)
 	if id == "" {
-		id = fmt.Sprintf("resp_%s", kitutil.GetUUID())
+		id = fmt.Sprintf("resp_%s", kitutil.NewRandomAlphanumeric(24))
 	}
 	return ChatCompletionsResponseToResponsesResponse(chatResponse, id)
 }
@@ -811,7 +811,7 @@ func convertOAIResponsesResponseToOAIChat(_ context.Context, _ convmeta.Meta, re
 	}
 	id := strings.TrimSpace(responsesResponse.ID)
 	if id == "" {
-		id = fmt.Sprintf("chatcmpl-%s", kitutil.GetUUID())
+		id = kitutil.NewChatCompletionID()
 	}
 	return ResponsesResponseToChatCompletionsResponse(responsesResponse, id)
 }
@@ -819,7 +819,7 @@ func convertOAIResponsesResponseToOAIChat(_ context.Context, _ convmeta.Meta, re
 func newOAIChatToOAIResponsesStreamState(options ResponseStreamOptions) any {
 	id := strings.TrimSpace(options.ID)
 	if id == "" {
-		id = fmt.Sprintf("resp_%s", kitutil.GetUUID())
+		id = fmt.Sprintf("resp_%s", kitutil.NewRandomAlphanumeric(24))
 	}
 	state := NewChatToResponsesStreamState(id, strings.TrimSpace(options.Model))
 	if options.Created != 0 {
@@ -960,7 +960,7 @@ func convertGeminiChatResponseToOAIChat(_ context.Context, info convmeta.Meta, r
 		return nil, nil, err
 	}
 	usage := UsageFromGeminiMetadata(geminiResponse.GetUsageMetadata(), fallbackPromptTokens(info))
-	openAIResponse := ResponseGeminiChat2OpenAI(fmt.Sprintf("chatcmpl-%s", kitutil.GetUUID()), kitutil.GetTimestamp(), geminiResponse)
+	openAIResponse := ResponseGeminiChat2OpenAI(kitutil.NewChatCompletionID(), kitutil.GetTimestamp(), geminiResponse)
 	if info != nil && info.HasChannelMeta() {
 		openAIResponse.Model = info.GetUpstreamModelName()
 	}
@@ -1013,7 +1013,7 @@ func convertGeminiChatStreamResponseToOAIChat(_ context.Context, info convmeta.M
 	openAIResponse, _ := StreamResponseGeminiChat2OpenAI(geminiResponse)
 	usage := UsageFromGeminiMetadata(geminiResponse.GetUsageMetadata(), fallbackPromptTokens(info))
 	if openAIResponse != nil {
-		openAIResponse.Id = fmt.Sprintf("chatcmpl-%s", kitutil.GetUUID())
+		openAIResponse.Id = kitutil.NewChatCompletionID()
 		openAIResponse.Created = kitutil.GetTimestamp()
 		if info != nil && info.HasChannelMeta() {
 			openAIResponse.Model = info.GetUpstreamModelName()

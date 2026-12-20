@@ -172,25 +172,21 @@ func PrepareFastFirstToken(c *gin.Context, info *relaycommon.RelayInfo, writeWor
 
 // BuildFastFirstTokenChunk 组装占位首帧。形状与上游首个 chat chunk 保持一致：
 // 只带 role + 空的 content + 一个思考词，不含 usage / finish_reason。
-// id/model/created 优先复用已观测到的上游首帧，保证下游按 id 聚合时仍是同一条消息。
+// id 固定使用网关按请求生成的 chatcmpl id，与后续真实 chunk 保持一致。
 func BuildFastFirstTokenChunk(c *gin.Context, info *relaycommon.RelayInfo, state *relaycommon.FastFirstTokenState) *dto.ChatCompletionsStreamResponse {
 	var (
 		word    string
-		id      string
 		model   string
 		created int64
 	)
 	if state != nil {
 		word = state.Word()
-		id, created, model = state.ChatChunkMeta()
+		_, created, model = state.ChatChunkMeta()
 	}
-	if id == "" {
-		// 未观测到上游首帧时，用网关的请求号构造 chatcmpl id：与
-		// Claude/Responses → Chat 转换路径使用的 id 形态一致，避免出现空 id。
-		id = GetResponseID(c)
-		if id == "" || id == "chatcmpl-" {
-			id = "chatcmpl-" + strings.ToLower(common.GetRandomString(24))
-		}
+	// Always use the gateway-owned id; never reuse an upstream id here.
+	id := GetResponseID(c)
+	if id == "" || id == "chatcmpl-" {
+		id = common.NewChatCompletionID()
 	}
 	if created == 0 {
 		created = fastFirstTokenNow().Unix()

@@ -272,10 +272,14 @@ func TestRewriteStreamChunkStripsUsageChunkWithoutRewriter(t *testing.T) {
 	require.False(t, gjson.Get(frames[0].JSON, "usage.completion_thinking_tokens").Exists())
 	require.Equal(t, float64(81049), gjson.Get(frames[0].JSON, "usage.prompt_tokens").Float())
 
-	// A clean chunk keeps the caller's original pass-through path.
+	// A clean chunk still goes through chat response normalization.
 	frames, handled = RewriteStreamChunk(c, `{"id":"c1","choices":[{"index":0,"delta":{"content":"hi"}}]}`)
-	require.False(t, handled)
-	require.Nil(t, frames)
+	require.True(t, handled)
+	require.Len(t, frames, 1)
+	require.Equal(t, "hi", gjson.Get(frames[0].JSON, "choices.0.delta.content").String())
+	require.Equal(t, GetGatewayResponseID(c), gjson.Get(frames[0].JSON, "id").String())
+	requireJSONNullField(t, frames[0].JSON, "service_tier")
+	requireJSONNullField(t, frames[0].JSON, "system_fingerprint")
 }
 
 func TestRewriteStreamChunkIgnoresNonJSONPayloadAfterStrip(t *testing.T) {

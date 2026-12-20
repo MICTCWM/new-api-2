@@ -77,13 +77,13 @@ func openAIChatChunk(model string, content string) string {
 
 func TestRewriteStreamChunkWithoutRewriterIsPassThrough(t *testing.T) {
 	c := ginJSONContext(t, "/v1/chat/completions", "{}")
-	chunk := openAIChatChunk("upstream-real", "hello")
+	// Non-chat payloads remain pass-through when no response rewriter is installed.
+	chunk := `{"model":"upstream-real","result":"hello"}`
 	frames, handled := RewriteStreamChunk(c, chunk)
 	require.False(t, handled)
 	require.Nil(t, frames)
 
-	// The non-streaming body is untouched as well when no rewriter is installed.
-	body := []byte(openAIChatChunk("upstream-real", "hello"))
+	body := []byte(`{"model":"upstream-real","result":"hello"}`)
 	require.Equal(t, body, RewriteResponseBody(c, body))
 
 	require.Nil(t, FlushResponseRewrite(c))
@@ -118,9 +118,12 @@ func TestResponseRewriterModelIdGroupMismatchKeepsModel(t *testing.T) {
 
 	chunk := openAIChatChunk("upstream-real", "hello")
 	frames, handled := RewriteStreamChunk(c, chunk)
-	// No model rewrite and no text rules means the rewriter was not installed.
-	require.False(t, handled)
-	require.Nil(t, frames)
+	// The model rewriter is not installed for a mismatched group, but the
+	// outbound response still carries the gateway id and standard null fields.
+	require.True(t, handled)
+	require.Len(t, frames, 1)
+	require.Equal(t, "upstream-real", gjson.Get(frames[0].JSON, "model").String())
+	require.Equal(t, GetGatewayResponseID(c), gjson.Get(frames[0].JSON, "id").String())
 }
 
 func TestModelSplitHitHidesSplitTargetRegardlessOfSwitch(t *testing.T) {
@@ -149,8 +152,10 @@ func TestModelSplitHitWithoutOriginModelLeavesModelAlone(t *testing.T) {
 
 	chunk := openAIChatChunk("split-target", "hello")
 	frames, handled := RewriteStreamChunk(c, chunk)
-	require.False(t, handled)
-	require.Nil(t, frames)
+	require.True(t, handled)
+	require.Len(t, frames, 1)
+	require.Equal(t, "split-target", gjson.Get(frames[0].JSON, "model").String())
+	require.Equal(t, GetGatewayResponseID(c), gjson.Get(frames[0].JSON, "id").String())
 }
 
 func TestApplyResponseRewriteRulesOrdering(t *testing.T) {
@@ -217,8 +222,13 @@ func TestRewriteTextBufferWithoutMatchPassesTextThrough(t *testing.T) {
 	frames, handled := RewriteStreamChunk(c, chunk)
 	require.True(t, handled)
 	require.Len(t, frames, 1)
-	// No match, so the emitted payload carries the input content unchanged.
-	require.JSONEq(t, chunk, frames[0].JSON)
+	// No match, so the emitted payload carries the input content unchanged;
+	// the gateway id and standard null fields are normalized alongside it.
+	require.Equal(t, "upstream-real", gjson.Get(frames[0].JSON, "model").String())
+	require.Equal(t, "hello world", gjson.Get(frames[0].JSON, "choices.0.delta.content").String())
+	require.Equal(t, GetGatewayResponseID(c), gjson.Get(frames[0].JSON, "id").String())
+	requireJSONNullField(t, frames[0].JSON, "service_tier")
+	requireJSONNullField(t, frames[0].JSON, "system_fingerprint")
 	require.Nil(t, FlushResponseRewrite(c))
 }
 
@@ -482,8 +492,11 @@ func TestCommandHideThinkingStreamWithoutContentKeepsFrame(t *testing.T) {
 func TestCommandHideThinkingStreamWithoutThinkingPassesThrough(t *testing.T) {
 	c := commandHideThinkingContext(t, constant.ChannelTypeCommand, true)
 	frames, handled := RewriteStreamChunk(c, openAIChatChunk("m", "hi"))
-	require.False(t, handled)
-	require.Nil(t, frames)
+	require.True(t, handled)
+	require.Len(t, frames, 1)
+	require.Equal(t, "hi", gjson.Get(frames[0].JSON, "choices.0.delta.content").String())
+	require.False(t, gjson.Get(frames[0].JSON, "choices.0.delta.reasoning_content").Exists())
+	require.False(t, gjson.Get(frames[0].JSON, "choices.0.delta.reasoning").Exists())
 }
 
 func TestCommandHideThinkingStripsNonStreamBody(t *testing.T) {
@@ -498,22 +511,24 @@ func TestCommandHideThinkingWithoutMarkerPassesThrough(t *testing.T) {
 	c := commandHideThinkingContext(t, constant.ChannelTypeCommand, false)
 	chunk := `{"choices":[{"index":0,"delta":{"content":"hi","reasoning_content":"secret"}}]}`
 	frames, handled := RewriteStreamChunk(c, chunk)
-	require.False(t, handled)
-	require.Nil(t, frames)
+	require.True(t, handled)
+	require.Len(t, frames, 1)
+	require.Equal(t, "secret", gjson.Get(frames[0].JSON, "choices.0.delta.reasoning_content").String())
 
-	body := []byte(`{"choices":[{"message":{"content":"hi","reasoning_content":"secret"}}]}`)
-	require.Equal(t, body, RewriteResponseBody(c, body))
+	body := RewriteResponseBody(c, []byte(`{"choices":[{"message":{"content":"hi","reasoning_content":"secret"}}]}`))
+	require.Equal(t, "secret", gjson.GetBytes(body, "choices.0.message.reasoning_content").String())
 }
 
 func TestCommandHideThinkingMarkerOnOtherChannelPassesThrough(t *testing.T) {
 	c := commandHideThinkingContext(t, constant.ChannelTypeOpenAI, true)
 	chunk := `{"choices":[{"index":0,"delta":{"content":"hi","reasoning_content":"secret"}}]}`
 	frames, handled := RewriteStreamChunk(c, chunk)
-	require.False(t, handled)
-	require.Nil(t, frames)
+	require.True(t, handled)
+	require.Len(t, frames, 1)
+	require.Equal(t, "secret", gjson.Get(frames[0].JSON, "choices.0.delta.reasoning_content").String())
 
-	body := []byte(`{"choices":[{"message":{"content":"hi","reasoning_content":"secret"}}]}`)
-	require.Equal(t, body, RewriteResponseBody(c, body))
+	body := RewriteResponseBody(c, []byte(`{"choices":[{"message":{"content":"hi","reasoning_content":"secret"}}]}`))
+	require.Equal(t, "secret", gjson.GetBytes(body, "choices.0.message.reasoning_content").String())
 }
 
 func TestCommandHideThinkingCombinesWithResponseRewriter(t *testing.T) {

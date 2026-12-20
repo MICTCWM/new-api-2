@@ -43,12 +43,14 @@ func TestMain(m *testing.M) {
 const goldenDir = "testdata/golden"
 
 var (
-	hex32Re     = regexp.MustCompile(`[0-9a-f]{32}`)
-	timestampRe = regexp.MustCompile(`("created(_at)?"\s*:\s*)\d{9,}`)
+	hex32Re            = regexp.MustCompile(`[0-9a-f]{32}`)
+	chatCompletionIDRe = regexp.MustCompile(`chatcmpl-[A-Za-z0-9]{24}`)
+	timestampRe        = regexp.MustCompile(`("created(_at)?"\s*:\s*)\d{9,}`)
 )
 
 func normalizeVolatile(data []byte) []byte {
 	data = hex32Re.ReplaceAll(data, []byte("<uuid>"))
+	data = chatCompletionIDRe.ReplaceAll(data, []byte("chatcmpl-<uuid>"))
 	data = timestampRe.ReplaceAll(data, []byte(`${1}0`))
 	return data
 }

@@ -293,7 +293,7 @@ type GeminiToChatStreamState struct {
 func NewGeminiToChatStreamState(id string, created int64) *GeminiToChatStreamState {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		id = fmt.Sprintf("chatcmpl-%s", kitutil.GetUUID())
+		id = kitutil.NewChatCompletionID()
 	}
 	if created == 0 {
 		created = kitutil.GetTimestamp()

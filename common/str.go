@@ -141,3 +141,9 @@ func MaskEmail(email string) string {
 func MaskSensitiveInfo(str string) string {
 	return kitutil.MaskSensitiveInfo(str)
 }
+
+// NewChatCompletionID returns a gateway-generated chat completion id with the
+// unified "chatcmpl-" + 24 mixed-case alphanumeric format.
+func NewChatCompletionID() string {
+	return kitutil.NewChatCompletionID()
+}
