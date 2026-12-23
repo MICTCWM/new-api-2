@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -76,8 +77,18 @@ func ExtendWriteDeadline(c *gin.Context) {
 }
 
 func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult)) *types.NewAPIError {
+	return streamScannerHandler(c, resp, info, dataHandler, nil)
+}
 
-	if resp == nil || dataHandler == nil {
+// ChatStreamScannerHandler forwards each payload with its optional OpenAI chat delta.
+func ChatStreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(string, common.ChatDelta, *StreamResult)) *types.NewAPIError {
+	return streamScannerHandler(c, resp, info, nil, dataHandler)
+}
+
+func streamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo,
+	dataHandler func(string, *StreamResult), chatHandler func(string, common.ChatDelta, *StreamResult),
+) *types.NewAPIError {
+	if resp == nil || (dataHandler == nil && chatHandler == nil) {
 		return types.NewErrorWithStatusCode(
 			fmt.Errorf("upstream returned an empty streaming response"),
 			types.ErrorCodeEmptyResponse,
@@ -213,7 +224,12 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		})
 	}
 
-	dataChan := make(chan string, 10)
+	parseChatDelta := chatHandler != nil && info.RelayMode == relayconstant.RelayModeChatCompletions && info.RelayFormat == types.RelayFormatOpenAI
+	type streamFrame struct {
+		data  string
+		delta common.ChatDelta
+	}
+	dataChan := make(chan streamFrame, 10)
 
 	// 快速首字：占位帧的写入器、流写锁与定时 goroutine 已在请求入口就绪
 	// （helper.EnsureFastFirstTokenStream）。这里只做兜底：若某个 adaptor 没走入口
@@ -242,13 +258,17 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			wg.Done()
 		}()
 		sr := newStreamResult(info.StreamStatus)
-		for data := range dataChan {
+		for frame := range dataChan {
 			sr.reset()
 			func() {
 				writeMutex.Lock()
 				defer writeMutex.Unlock()
 				ExtendWriteDeadline(c)
-				dataHandler(data, sr)
+				if chatHandler != nil {
+					chatHandler(frame.data, frame.delta, sr)
+				} else {
+					dataHandler(frame.data, sr)
+				}
 			}()
 			if sr.IsStopped() {
 				return
@@ -270,6 +290,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 			wg.Done()
 		}()
 
+		var seenContent, seenReasoning bool
 		for scanner.Scan() {
 			// 检查是否需要停止
 			select {
@@ -296,20 +317,30 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				continue
 			}
 			if !strings.HasPrefix(data, "[DONE]") {
-				hasContent, hasReasoning := classifyStreamPayload(data)
+				frame := streamFrame{data: data}
+				if parseChatDelta {
+					// Billing still needs each delta after both visibility flags are set.
+					frame.delta = common.TryChatDelta(data)
+				}
+				hasContent, hasReasoning := frame.delta.HasContent, frame.delta.HasReasoning
+				if !frame.delta.OK && (!seenContent || !seenReasoning) {
+					hasContent, hasReasoning = classifyStreamPayload(data)
+				}
 				if fastFirstToken := info.FastFirstToken; fastFirstToken != nil {
 					// 尽量复用上游首帧的 id/model/created，让占位帧与真实帧同属一条消息。
 					fastFirstToken.ObserveChatChunk(data)
-					if hasContent || hasReasoning {
+					if !seenContent && !seenReasoning && (hasContent || hasReasoning) {
 						// 真实首字已到达：此后不再注入占位词。
 						fastFirstToken.MarkRealFirstDelta()
 					}
 				}
-				if hasContent {
+				if hasContent && !seenContent {
 					info.StreamStatus.MarkContentDelta()
+					seenContent = true
 				}
-				if hasReasoning {
+				if hasReasoning && !seenReasoning {
 					info.StreamStatus.MarkReasoningDelta()
+					seenReasoning = true
 				}
 				if info.SetFirstResponseTime() {
 					if info.IsStream {
@@ -328,7 +359,7 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				service.AddConnectionChunk(info.RequestId)
 
 				select {
-				case dataChan <- data:
+				case dataChan <- frame:
 				case <-ctx.Done():
 					return
 				case <-stopChan:

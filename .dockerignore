@@ -7,6 +7,8 @@ Makefile
 docs
 .eslintcache
 .gocache
+.cache/
+/rust/token-estimator/target/
 /web/node_modules
 /web/dist
 !THIRD-PARTY-LICENSES.md

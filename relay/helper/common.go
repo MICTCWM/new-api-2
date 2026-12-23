@@ -124,7 +124,7 @@ func StringData(c *gin.Context, str string) error {
 		return nil
 	}
 
-	c.Render(-1, common.CustomEvent{Data: "data: " + str})
+	c.Render(-1, common.SSEFrame{Data: str})
 	return FlushWriter(c)
 }
 
@@ -132,10 +132,7 @@ func StringData(c *gin.Context, str string) error {
 // re-emitting the SSE event name for protocols that use named events.
 func writeResponseRewriteFrames(c *gin.Context, frames []service.ResponseRewriteFrame) {
 	for _, frame := range frames {
-		if frame.Event != "" {
-			c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", frame.Event)})
-		}
-		c.Render(-1, common.CustomEvent{Data: "data: " + frame.JSON})
+		c.Render(-1, common.SSEFrame{Event: frame.Event, Data: frame.JSON})
 	}
 	_ = FlushWriter(c)
 }
@@ -161,7 +158,7 @@ func StringDataImmediate(c *gin.Context, str string) error {
 		return nil
 	}
 
-	c.Render(-1, common.CustomEvent{Data: "data: " + str})
+	c.Render(-1, common.SSEFrame{Data: str})
 	return FlushWriter(c)
 }
 

@@ -3,7 +3,6 @@ package service
 import (
 	"math"
 	"strings"
-	"sync"
 	"unicode"
 )
 
@@ -17,214 +16,152 @@ const (
 	Unknown Provider = "unknown" // 兜底默认
 )
 
-// multipliers 定义不同厂商的计费权重
+// 与 Rust 扫描器共享的词状态：0 表示分隔，1、2 分别合并连续字母和数字。
+const (
+	tokenSymbol = iota
+	tokenWord
+	tokenNumber
+	tokenCJK
+	tokenMath
+	tokenURLDelim
+	tokenAtSign
+	tokenEmoji
+	tokenNewline
+	tokenSpace
+	tokenClassCount
+)
+
+type tokenWeights [tokenClassCount]float64
+
 type multipliers struct {
-	Word       float64 // 英文单词 (每词)
-	Number     float64 // 数字 (每连续数字串)
-	CJK        float64 // 中日韩字符 (每字)
-	Symbol     float64 // 普通标点符号 (每个)
-	MathSymbol float64 // 数学符号 (∑,∫,∂,√等，每个)
-	URLDelim   float64 // URL分隔符 (/,:,?,&,=,#,%) - tokenizer优化好
-	AtSign     float64 // @符号 - 导致单词切分，消耗较高
-	Emoji      float64 // Emoji表情 (每个)
-	Newline    float64 // 换行符/制表符 (每个)
-	Space      float64 // 空格 (每个)
-	BasePad    int     // 基础起步消耗 (Start/End tokens)
+	weights tokenWeights
+	BasePad int
 }
 
 var (
-	multipliersMap = map[Provider]multipliers{
-		Gemini: {
-			Word: 1.15, Number: 2.8, CJK: 0.68, Symbol: 0.38, MathSymbol: 1.05, URLDelim: 1.2, AtSign: 2.5, Emoji: 1.08, Newline: 1.15, Space: 0.2, BasePad: 0,
-		},
-		Claude: {
-			Word: 1.13, Number: 1.63, CJK: 1.21, Symbol: 0.4, MathSymbol: 4.52, URLDelim: 1.26, AtSign: 2.82, Emoji: 2.6, Newline: 0.89, Space: 0.39, BasePad: 0,
-		},
-		OpenAI: {
-			Word: 1.02, Number: 1.55, CJK: 0.85, Symbol: 0.4, MathSymbol: 2.68, URLDelim: 1.0, AtSign: 2.0, Emoji: 2.12, Newline: 0.5, Space: 0.42, BasePad: 0,
-		},
-	}
-	multipliersLock sync.RWMutex
+	geminiMultipliers = multipliers{weights: tokenWeights{
+		tokenWord: 1.15, tokenNumber: 2.8, tokenCJK: 0.68, tokenSymbol: 0.38, tokenMath: 1.05,
+		tokenURLDelim: 1.2, tokenAtSign: 2.5, tokenEmoji: 1.08, tokenNewline: 1.15, tokenSpace: 0.2,
+	}}
+	claudeMultipliers = multipliers{weights: tokenWeights{
+		tokenWord: 1.13, tokenNumber: 1.63, tokenCJK: 1.21, tokenSymbol: 0.4, tokenMath: 4.52,
+		tokenURLDelim: 1.26, tokenAtSign: 2.82, tokenEmoji: 2.6, tokenNewline: 0.89, tokenSpace: 0.39,
+	}}
+	openAIMultipliers = multipliers{weights: tokenWeights{
+		tokenWord: 1.02, tokenNumber: 1.55, tokenCJK: 0.85, tokenSymbol: 0.4, tokenMath: 2.68,
+		tokenURLDelim: 1.0, tokenAtSign: 2.0, tokenEmoji: 2.12, tokenNewline: 0.5, tokenSpace: 0.42,
+	}}
 )
 
-// getMultipliers 根据厂商获取权重配置
-func getMultipliers(p Provider) multipliers {
-	multipliersLock.RLock()
-	defer multipliersLock.RUnlock()
-
+func getMultipliers(p Provider) *multipliers {
 	switch p {
 	case Gemini:
-		return multipliersMap[Gemini]
+		return &geminiMultipliers
 	case Claude:
-		return multipliersMap[Claude]
-	case OpenAI:
-		return multipliersMap[OpenAI]
+		return &claudeMultipliers
 	default:
-		// 默认兜底 (按 OpenAI 的算)
-		return multipliersMap[OpenAI]
+		return &openAIMultipliers
 	}
 }
 
-// EstimateToken 计算 Token 数量
-func EstimateToken(provider Provider, text string) int {
+// tokenEstimate 保留同一厂商的未取整总数和跨片段的词状态。
+type tokenEstimate struct {
+	sum  float64
+	word uint8
+}
+
+func (s *tokenEstimate) append(text string, provider Provider) int {
 	m := getMultipliers(provider)
-	var count float64
-
-	// 状态机变量
-	type WordType int
-	const (
-		None WordType = iota
-		Latin
-		Number
-	)
-	currentWordType := None
-
-	for _, r := range text {
-		// 1. 处理空格和换行符
-		if unicode.IsSpace(r) {
-			currentWordType = None
-			// 换行符和制表符使用Newline权重
-			if r == '\n' || r == '\t' {
-				count += m.Newline
-			} else {
-				// 普通空格使用Space权重
-				count += m.Space
-			}
-			continue
-		}
-
-		// 2. 处理 CJK (中日韩) - 按字符计费
-		if isCJK(r) {
-			currentWordType = None
-			count += m.CJK
-			continue
-		}
-
-		// 3. 处理Emoji - 使用专门的Emoji权重
-		if isEmoji(r) {
-			currentWordType = None
-			count += m.Emoji
-			continue
-		}
-
-		// 4. 处理拉丁字母/数字 (英文单词)
-		if isLatinOrNumber(r) {
-			isNum := unicode.IsNumber(r)
-			newType := Latin
-			if isNum {
-				newType = Number
-			}
-
-			// 如果之前不在单词中，或者类型发生变化（字母<->数字），则视为新token
-			// 注意：对于OpenAI，通常"version 3.5"会切分，"abc123xyz"有时也会切分
-			// 这里简单起见，字母和数字切换时增加权重
-			if currentWordType == None || currentWordType != newType {
-				if newType == Number {
-					count += m.Number
-				} else {
-					count += m.Word
-				}
-				currentWordType = newType
-			}
-			// 单词中间的字符不额外计费
-			continue
-		}
-
-		// 5. 处理标点符号/特殊字符 - 按类型使用不同权重
-		currentWordType = None
-		if isMathSymbol(r) {
-			count += m.MathSymbol
-		} else if r == '@' {
-			count += m.AtSign
-		} else if isURLDelim(r) {
-			count += m.URLDelim
-		} else {
-			count += m.Symbol
-		}
+	s.scan(text, &m.weights)
+	total := math.Ceil(s.sum) + float64(m.BasePad)
+	if total >= float64(math.MaxInt) {
+		return math.MaxInt
 	}
-
-	// 向上取整并加上基础 padding
-	return int(math.Ceil(count)) + m.BasePad
+	if total <= 0 || math.IsNaN(total) {
+		return 0
+	}
+	return int(total)
 }
 
-// 辅助：判断是否为 CJK 字符
-func isCJK(r rune) bool {
-	return unicode.Is(unicode.Han, r) ||
-		(r >= 0x3040 && r <= 0x30FF) || // 日文
-		(r >= 0xAC00 && r <= 0xD7A3) // 韩文
+// EstimateToken 计算 Token 数量。
+func EstimateToken(provider Provider, text string) int {
+	var s tokenEstimate
+	return s.append(text, provider)
 }
 
-// 辅助：判断是否为单词主体 (字母或数字)
-func isLatinOrNumber(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsNumber(r)
-}
-
-// 辅助：判断是否为Emoji字符
-func isEmoji(r rune) bool {
-	// Emoji的Unicode范围
-	// 基本范围：0x1F300-0x1F9FF (Emoticons, Symbols, Pictographs)
-	// 补充范围：0x2600-0x26FF (Misc Symbols), 0x2700-0x27BF (Dingbats)
-	// 表情符号：0x1F600-0x1F64F (Emoticons)
-	// 其他：0x1F900-0x1F9FF (Supplemental Symbols and Pictographs)
-	return (r >= 0x1F300 && r <= 0x1F9FF) ||
-		(r >= 0x2600 && r <= 0x26FF) ||
-		(r >= 0x2700 && r <= 0x27BF) ||
-		(r >= 0x1F600 && r <= 0x1F64F) ||
-		(r >= 0x1F900 && r <= 0x1F9FF) ||
-		(r >= 0x1FA00 && r <= 0x1FAFF) // Symbols and Pictographs Extended-A
-}
-
-// 辅助：判断是否为数学符号
-func isMathSymbol(r rune) bool {
-	// 数学运算符和符号
-	// 基本数学符号：∑ ∫ ∂ √ ∞ ≤ ≥ ≠ ≈ ± × ÷
-	// 上下标数字：² ³ ¹ ⁴ ⁵ ⁶ ⁷ ⁸ ⁹ ⁰
-	// 希腊字母等也常用于数学
-	mathSymbols := "∑∫∂√∞≤≥≠≈±×÷∈∉∋∌⊂⊃⊆⊇∪∩∧∨¬∀∃∄∅∆∇∝∟∠∡∢°′″‴⁺⁻⁼⁽⁾ⁿ₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎²³¹⁴⁵⁶⁷⁸⁹⁰"
-	for _, m := range mathSymbols {
-		if r == m {
-			return true
-		}
+func providerForModel(model string) Provider {
+	model = strings.ToLower(model)
+	switch {
+	case strings.Contains(model, "gemini"):
+		return Gemini
+	case strings.Contains(model, "claude"):
+		return Claude
+	default:
+		return OpenAI
 	}
-	// Mathematical Operators (U+2200–U+22FF)
-	if r >= 0x2200 && r <= 0x22FF {
-		return true
-	}
-	// Supplemental Mathematical Operators (U+2A00–U+2AFF)
-	if r >= 0x2A00 && r <= 0x2AFF {
-		return true
-	}
-	// Mathematical Alphanumeric Symbols (U+1D400–U+1D7FF)
-	if r >= 0x1D400 && r <= 0x1D7FF {
-		return true
-	}
-	return false
-}
-
-// 辅助：判断是否为URL分隔符（tokenizer对这些优化较好）
-func isURLDelim(r rune) bool {
-	// URL中常见的分隔符，tokenizer通常优化处理
-	urlDelims := "/:?&=;#%"
-	for _, d := range urlDelims {
-		if r == d {
-			return true
-		}
-	}
-	return false
 }
 
 func EstimateTokenByModel(model, text string) int {
-	// strings.Contains(model, "gpt-4o")
 	if text == "" {
 		return 0
 	}
+	return EstimateToken(providerForModel(model), text)
+}
 
-	model = strings.ToLower(model)
-	if strings.Contains(model, "gemini") {
-		return EstimateToken(Gemini, text)
-	} else if strings.Contains(model, "claude") {
-		return EstimateToken(Claude, text)
-	} else {
-		return EstimateToken(OpenAI, text)
+var asciiTokenClasses [unicode.MaxASCII + 1]uint8
+
+func init() {
+	for r := range asciiTokenClasses {
+		asciiTokenClasses[r] = classifyRune(rune(r))
+	}
+}
+
+func (s *tokenEstimate) scanGo(text string, weights *tokenWeights) {
+	for _, r := range text {
+		var class uint8
+		if r <= unicode.MaxASCII {
+			class = asciiTokenClasses[r]
+		} else {
+			class = classifyRune(r)
+		}
+		if class == tokenWord || class == tokenNumber {
+			if class == s.word {
+				continue
+			}
+			s.word = class
+		} else {
+			s.word = 0
+		}
+		s.sum += weights[class]
+	}
+}
+
+func classifyRune(r rune) uint8 {
+	switch r {
+	case '\n', '\t':
+		return tokenNewline
+	case '@':
+		return tokenAtSign
+	case '/', ':', '?', '&', '=', ';', '#', '%':
+		return tokenURLDelim
+	}
+
+	switch {
+	case unicode.IsSpace(r):
+		return tokenSpace
+	case unicode.Is(unicode.Han, r), r >= 0x3040 && r <= 0x30FF, r >= 0xAC00 && r <= 0xD7A3:
+		return tokenCJK
+	case r >= 0x1F300 && r <= 0x1FAFF, r >= 0x2600 && r <= 0x27BF:
+		return tokenEmoji
+	case unicode.IsLetter(r):
+		return tokenWord
+	case unicode.IsNumber(r):
+		return tokenNumber
+	case r >= 0x2200 && r <= 0x22FF, r >= 0x2A00 && r <= 0x2AFF, r >= 0x1D400 && r <= 0x1D7FF:
+		return tokenMath
+	case r >= '¬' && r < 0x2200 && strings.ContainsRune("±×÷¬°′″‴⁺⁻⁼⁽⁾₊₋₌₍₎", r):
+		return tokenMath
+	default:
+		return tokenSymbol
 	}
 }

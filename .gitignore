@@ -20,6 +20,7 @@ tiktoken_cache
 .gocache
 .gomodcache/
 .cache
+/rust/token-estimator/target/
 plans
 .claude
 .cursor

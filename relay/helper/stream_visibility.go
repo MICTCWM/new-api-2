@@ -18,7 +18,14 @@ func classifyStreamPayload(data string) (hasContent, hasReasoning bool) {
 	if data == "" {
 		return false, false
 	}
+	if content, reasoning, ok := common.TryStreamVisibility(data); ok {
+		return content, reasoning
+	}
+	return classifyStreamPayloadGo(data)
+}
 
+// classifyStreamPayloadGo is the reference classifier for a trimmed, non-empty frame.
+func classifyStreamPayloadGo(data string) (hasContent, hasReasoning bool) {
 	var payload any
 	if err := common.Unmarshal([]byte(data), &payload); err != nil {
 		// Non-JSON stream payloads (for example raw audio chunks) are opaque

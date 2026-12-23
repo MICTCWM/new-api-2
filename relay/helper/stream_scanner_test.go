@@ -13,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
@@ -69,6 +71,44 @@ func TestStreamScannerHandler_NilInputs(t *testing.T) {
 
 	StreamScannerHandler(c, nil, info, func(data string, sr *StreamResult) {})
 	StreamScannerHandler(c, &http.Response{Body: io.NopCloser(strings.NewReader(""))}, info, nil)
+}
+
+func TestChatStreamScannerHandler_NilHandler(t *testing.T) {
+	c, resp, info := setupStreamTest(t, strings.NewReader(buildSSEBody(1)))
+	err := ChatStreamScannerHandler(c, resp, info, nil)
+	require.NotNil(t, err)
+	assert.Equal(t, types.ErrorCodeEmptyResponse, err.GetErrorCode())
+	assert.Equal(t, http.StatusBadGateway, err.StatusCode)
+	assert.Zero(t, info.ReceivedResponseCount)
+}
+
+func TestChatStreamScannerHandler_Fallback(t *testing.T) {
+	const text = `{"choices":[{"index":0,"delta":{"content":"hello"}}]}`
+	for _, tc := range []struct {
+		name   string
+		mode   int
+		format types.RelayFormat
+		data   string
+	}{
+		{"tool only", relayconstant.RelayModeChatCompletions, types.RelayFormatOpenAI, `{"choices":[{"index":0,"delta":{"tool_calls":[{"function":{"name":"lookup"}}]}}]}`},
+		{"other mode", relayconstant.RelayModeCompletions, types.RelayFormatOpenAI, text},
+		{"other format", relayconstant.RelayModeChatCompletions, types.RelayFormatClaude, text},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, resp, info := setupStreamTest(t, strings.NewReader("data: "+tc.data+"\n\ndata: [DONE]\n\n"))
+			info.RelayMode, info.RelayFormat = tc.mode, tc.format
+			info.DisablePing = true
+			var received []string
+			err := ChatStreamScannerHandler(c, resp, info, func(data string, delta common.ChatDelta, _ *StreamResult) {
+				received = append(received, data)
+				assert.Zero(t, delta)
+			})
+			require.Nil(t, err)
+			assert.Equal(t, []string{tc.data}, received)
+			assert.True(t, info.StreamStatus.HasContentDelta())
+			assert.False(t, info.StreamStatus.HasReasoningDelta())
+		})
+	}
 }
 
 func TestNewStreamScanner_AllowsLargeStreamLine(t *testing.T) {
@@ -136,6 +176,52 @@ func TestStreamScannerHandler_OrderPreserved(t *testing.T) {
 	for i := 0; i < numChunks; i++ {
 		expected := fmt.Sprintf("{\"id\":%d,\"choices\":[{\"delta\":{\"content\":\"token_%d\"}}]}", i, i)
 		assert.Equal(t, expected, received[i], "chunk %d out of order", i)
+	}
+}
+
+func TestStreamScannerHandler_VisibilityAndForwarding(t *testing.T) {
+	const content = `{"choices":[{"delta":{"content":"hello"}}]}`
+	const reasoning = `{"choices":[{"delta":{"reasoning_content":"plan"}}]}`
+	for _, tc := range []struct{ name, first, second string }{
+		{"content first", content, reasoning},
+		{"reasoning first", reasoning, content},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frames := []string{
+				`{"choices":[{"delta":{"role":"assistant"}}]}`,
+				tc.first, tc.first, tc.second,
+				`{"id":"chatcmpl-late","choices":[{"delta":{},"finish_reason":"stop"}]}`,
+				`{"choices":[],"usage":{"completion_tokens":3}}`,
+			}
+			body := "data: " + strings.Join(frames, "\n\ndata: ") + "\n\ndata: [DONE]\n\n"
+			c, resp, _ := setupStreamTest(t, strings.NewReader(body))
+			info := relaycommon.GenRelayInfoOpenAI(c, nil)
+			info.DisablePing = true
+			state := relaycommon.NewFastFirstTokenState("wait", time.Now().Add(time.Hour))
+			info.FastFirstToken = state
+			state.SetWriter(func(*gin.Context) error { return nil })
+			t.Cleanup(func() {
+				state.StopEmitter()
+				state.WaitEmitters()
+			})
+
+			var received []string
+			err := StreamScannerHandler(c, resp, info, func(data string, _ *StreamResult) {
+				received = append(received, data)
+			})
+			require.Nil(t, err)
+			assert.Equal(t, frames, received)
+			assert.Equal(t, len(frames), info.ReceivedResponseCount)
+			assert.True(t, info.HasSendResponse())
+			assert.True(t, info.StreamStatus.HasContentDelta())
+			assert.True(t, info.StreamStatus.HasReasoningDelta())
+			assert.False(t, info.StreamStatus.IsEmptyResponse())
+			assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason)
+			id, _, _ := state.ChatChunkMeta()
+			assert.Equal(t, "chatcmpl-late", id)
+			require.NoError(t, state.TryEmit(c))
+			assert.Equal(t, "real_first_token_arrived", state.SkippedReason())
+		})
 	}
 }
 

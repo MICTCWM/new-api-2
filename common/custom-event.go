@@ -5,10 +5,12 @@
 package common
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 type stringWriter interface {
@@ -46,6 +48,54 @@ var fieldReplacer = strings.NewReplacer(
 var dataReplacer = strings.NewReplacer(
 	"\n", "\n",
 	"\r", "\\r")
+
+// SSEFrame renders one data frame with an optional event name. As with
+// CustomEvent, callers must serialize writes to the same stream.
+type SSEFrame struct {
+	Event string
+	Data  string
+}
+
+var sseFrameBuffers = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+func (f SSEFrame) WriteContentType(w http.ResponseWriter) {
+	CustomEvent{}.WriteContentType(w)
+}
+
+func (f SSEFrame) Render(w http.ResponseWriter) error {
+	f.WriteContentType(w)
+	buf := sseFrameBuffers.Get().(*bytes.Buffer)
+	buf.Grow(len(f.Event) + len(f.Data) + len("event: \ndata: \n\n"))
+	if f.Event != "" {
+		buf.WriteString("event: ")
+		writeSSEText(buf, f.Event)
+		buf.WriteByte('\n')
+	}
+	buf.WriteString("data: ")
+	writeSSEText(buf, f.Data)
+	buf.WriteString("\n\n")
+
+	// Gin wrappers may intercept only Write. Like CustomEvent, ignore write
+	// errors here so Gin does not abort the stream before the caller flushes.
+	_, _ = w.Write(buf.Bytes())
+	if buf.Cap() <= 16<<10 {
+		buf.Reset()
+		sseFrameBuffers.Put(buf)
+	}
+	return nil
+}
+
+func writeSSEText(buf *bytes.Buffer, text string) {
+	for {
+		part, rest, found := strings.Cut(text, "\r")
+		buf.WriteString(part)
+		if !found {
+			return
+		}
+		buf.WriteString(`\r`)
+		text = rest
+	}
+}
 
 // CustomEvent does not synchronize writes to the response writer. Streaming
 // callers must serialize event writes at the stream level.

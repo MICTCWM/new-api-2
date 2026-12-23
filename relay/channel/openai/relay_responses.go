@@ -115,6 +115,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	var usage = &dto.Usage{}
 	var responseTextBuilder strings.Builder
+	var output service.ConnectionOutputCounter
 	imageCounter := &relaycommon.ImageGenerationCallCounter{}
 	imageCommitted := false
 	var terminalEventType string
@@ -230,7 +231,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			// 在 completed usage 改写之后再发送，确保客户端收到模拟缓存字段。
 			sendResponsesStreamData(c, streamResponse, data)
 		}
-		service.UpdateConnectionOutputText(info.RequestId, responseTextBuilder.String(), info.UpstreamModelName, 0)
+		output.Update(info.RequestId, responseTextBuilder.String(), info.UpstreamModelName, 0)
 
 	})
 

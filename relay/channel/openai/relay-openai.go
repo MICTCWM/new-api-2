@@ -166,12 +166,12 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var systemFingerprint string
 	var containStreamUsage bool
 	var responseTextBuilder strings.Builder
+	var output service.ConnectionOutputCounter
 	var toolCount int
 	var usage = &dto.Usage{}
 	var lastStreamData string
 	var secondLastStreamData string // 存储倒数第二个stream data，用于音频模型
-	seenStreamToolCalls := make(map[string]struct{})
-	var streamFunctionCallNames []string
+	var toolCalls streamToolCalls
 
 	// 检查是否为音频模型
 	isAudioModel := strings.Contains(strings.ToLower(model), "audio")
@@ -182,28 +182,30 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	// 不启用（见 helper.FastFirstTokenEligible）。
 	helper.PrepareFastFirstToken(c, info, fastFirstTokenWriter(info))
 
-	scannerErr := helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+	scannerErr := helper.ChatStreamScannerHandler(c, resp, info, func(data string, delta common.ChatDelta, sr *helper.StreamResult) {
 		if lastStreamData != "" {
 			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
 				common.SysLog("error handling stream format: " + err.Error())
 				sr.Error(err)
 			}
 		}
-		if len(data) > 0 {
-			// 对音频模型，保存倒数第二个stream data
-			if isAudioModel && lastStreamData != "" {
-				secondLastStreamData = lastStreamData
-			}
-
-			lastStreamData = data
-			collectStreamFunctionCallNames(data, seenStreamToolCalls, &streamFunctionCallNames)
-			if err := processTokenData(info.RelayMode, data, &responseTextBuilder, &toolCount); err != nil {
-				logger.LogError(c, "error processing stream token data: "+err.Error())
-				sr.Error(err)
-			} else {
-				service.UpdateConnectionOutputText(info.RequestId, responseTextBuilder.String(), info.UpstreamModelName, toolCount*7)
-			}
+		if data == "" {
+			return
 		}
+		if isAudioModel && lastStreamData != "" {
+			secondLastStreamData = lastStreamData
+		}
+		lastStreamData = data
+
+		if delta.OK {
+			responseTextBuilder.WriteString(delta.Content)
+			responseTextBuilder.WriteString(delta.Reasoning)
+		} else if err := processTokenData(info.RelayMode, data, &responseTextBuilder, &toolCount, &toolCalls); err != nil {
+			logger.LogError(c, "error processing stream token data: "+err.Error())
+			sr.Error(err)
+			return
+		}
+		output.Update(info.RequestId, responseTextBuilder.String(), info.UpstreamModelName, toolCount*7)
 	})
 
 	if scannerErr != nil {
@@ -287,7 +289,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	}
 
-	for _, name := range streamFunctionCallNames {
+	for _, name := range toolCalls.names {
 		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
 	}
 
@@ -296,27 +298,29 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	return usage, nil
 }
 
-func collectStreamFunctionCallNames(data string, seen map[string]struct{}, names *[]string) {
-	var streamResponse dto.ChatCompletionsStreamResponse
-	if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
-		return
-	}
-	for _, choice := range streamResponse.Choices {
+type streamToolCalls struct {
+	seen  map[[2]int]struct{}
+	names []string
+}
+
+func (calls *streamToolCalls) collect(choices []dto.ChatCompletionsStreamResponseChoice) {
+	for _, choice := range choices {
 		for i, tc := range choice.Delta.ToolCalls {
-			name := tc.Function.Name
-			if name == "" {
+			if tc.Function.Name == "" {
 				continue
 			}
-			toolIdx := i
 			if tc.Index != nil {
-				toolIdx = *tc.Index
+				i = *tc.Index
 			}
-			key := fmt.Sprintf("%d-%d", choice.Index, toolIdx)
-			if _, ok := seen[key]; ok {
+			key := [2]int{choice.Index, i}
+			if _, ok := calls.seen[key]; ok {
 				continue
 			}
-			seen[key] = struct{}{}
-			*names = append(*names, name)
+			if calls.seen == nil {
+				calls.seen = make(map[[2]int]struct{})
+			}
+			calls.seen[key] = struct{}{}
+			calls.names = append(calls.names, tc.Function.Name)
 		}
 	}
 }

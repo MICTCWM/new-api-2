@@ -285,6 +285,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		ResponseText: strings.Builder{},
 		Usage:        &dto.Usage{},
 	}
+	var output service.ConnectionOutputCounter
 	var err *types.NewAPIError
 	scannerErr := helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		err = HandleStreamResponseData(c, info, claudeInfo, data)
@@ -292,7 +293,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 			sr.Stop(err)
 			return
 		}
-		service.UpdateConnectionOutputText(info.RequestId, claudeInfo.ResponseText.String(), info.UpstreamModelName, 0)
+		output.Update(info.RequestId, claudeInfo.ResponseText.String(), info.UpstreamModelName, 0)
 	})
 	if err != nil {
 		return nil, err

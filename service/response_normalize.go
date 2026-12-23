@@ -27,6 +27,9 @@ func GetGatewayResponseID(c *gin.Context) string {
 	if c == nil {
 		return common.NewChatCompletionID()
 	}
+	if id := c.GetString(gatewayResponseIDContextKey); id != "" {
+		return id
+	}
 	gatewayResponseIDMu.Lock()
 	defer gatewayResponseIDMu.Unlock()
 	if id := c.GetString(gatewayResponseIDContextKey); id != "" {
@@ -57,8 +60,15 @@ func normalizeOpenAIChatResponse(c *gin.Context, data string) (string, bool) {
 		return data, false
 	}
 
-	changed := false
 	id := GetGatewayResponseID(c)
+	if result, changed, ok := common.TryNormalizeChatChunk(data, id); ok {
+		return result, changed
+	}
+	return normalizeOpenAIChatResponseGo(c, data, id)
+}
+
+func normalizeOpenAIChatResponseGo(c *gin.Context, data, id string) (string, bool) {
+	changed := false
 	if currentID := gjson.Get(data, "id"); currentID.Type != gjson.String || currentID.String() != id {
 		if updated, err := sjson.Set(data, "id", id); err == nil {
 			data = updated

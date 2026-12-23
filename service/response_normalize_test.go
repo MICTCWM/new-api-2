@@ -3,10 +3,13 @@ package service
 import (
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/types"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
@@ -47,6 +50,37 @@ func TestGetGatewayResponseIDFormatAndStability(t *testing.T) {
 		_, duplicate := seen[id]
 		require.False(t, duplicate, "duplicate generated id: %s", id)
 		seen[id] = struct{}{}
+	}
+}
+
+func TestGatewayResponseIDSharedWhenContextCopiedBeforeFirstRead(t *testing.T) {
+	c := ginJSONContext(t, "/v1/chat/completions", "{}")
+	installResponseProtocol(c, types.RelayFormatOpenAI)
+	copied := c.Copy()
+
+	id := GetGatewayResponseID(copied)
+	requireChatCompletionID(t, id)
+	assert.Equal(t, id, GetGatewayResponseID(c))
+}
+
+func TestGetGatewayResponseIDConcurrentFirstUse(t *testing.T) {
+	c := ginJSONContext(t, "/v1/chat/completions", "{}")
+	var ids [8]string
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range ids {
+		wg.Go(func() {
+			<-start
+			ids[i] = GetGatewayResponseID(c)
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	id := GetGatewayResponseID(c)
+	requireChatCompletionID(t, id)
+	for _, got := range ids {
+		assert.Equal(t, id, got)
 	}
 }
 
@@ -148,14 +182,47 @@ func TestNormalizeObjectlessUsageOnlyChunkWithoutProtocolMarker(t *testing.T) {
 	require.EqualValues(t, 3, gjson.Get(frames[0].JSON, "usage.total_tokens").Int())
 }
 
+func TestNormalizeSkipsNonChatAndPreservesGatewayResponseID(t *testing.T) {
+	for _, format := range []types.RelayFormat{types.RelayFormatOpenAIResponses, types.RelayFormatClaude, types.RelayFormatGemini, types.RelayFormatEmbedding} {
+		t.Run(string(format), func(t *testing.T) {
+			c := ginJSONContext(t, "/", "{}")
+			installResponseProtocol(c, format)
+			id := c.GetString(gatewayResponseIDContextKey)
+			requireChatCompletionID(t, id)
+			chunk := openAIChatChunk("m", "hi")
+			got, changed := normalizeOpenAIChatResponse(c, chunk)
+			assert.False(t, changed)
+			assert.Equal(t, chunk, got)
+			assert.Equal(t, id, GetGatewayResponseID(c))
+		})
+	}
+}
+
+func TestNormalizeStreamChunkPreservesOutboundFilters(t *testing.T) {
+	c := commandHideThinkingContext(t, constant.ChannelTypeCommand, true)
+	installResponseProtocol(c, types.RelayFormatOpenAI)
+	c.Set(responseRewriterContextKey, &ResponseRewriter{protocol: types.RelayFormatOpenAI, rewriteModel: true, model: "alias"})
+	chunk := `{"object":"chat.completion.chunk","model":"upstream","provider":"private","choices":[{"index":0,"delta":{"content":"hi","reasoning_content":"secret"}}]}`
+	want := `{"object":"chat.completion.chunk","model":"alias","choices":[{"index":0,"delta":{"content":"hi","refusal":null},"logprobs":null}],"id":"` + GetGatewayResponseID(c) + `","service_tier":null,"system_fingerprint":null}`
+	frames, handled := RewriteStreamChunk(c, chunk)
+	require.True(t, handled)
+	assert.Equal(t, []ResponseRewriteFrame{{JSON: want}}, frames)
+	frames, handled = RewriteStreamChunkImmediate(c, chunk)
+	require.True(t, handled)
+	assert.Equal(t, []ResponseRewriteFrame{{JSON: want}}, frames)
+}
+
 func TestNormalizeSkipsObjectlessLegacyTextCompletion(t *testing.T) {
 	c := ginJSONContext(t, "/v1/chat/completions", "{}")
 	installResponseProtocol(c, types.RelayFormatOpenAI)
+	id := c.GetString(gatewayResponseIDContextKey)
+	requireChatCompletionID(t, id)
 	legacy := `{"id":"cmpl-legacy","choices":[{"index":0,"text":"hi","logprobs":null}]}`
 	require.Equal(t, legacy, string(RewriteResponseBody(c, []byte(legacy))))
 	frames, handled := RewriteStreamChunk(c, legacy)
 	require.False(t, handled)
 	require.Empty(t, frames)
+	assert.Equal(t, id, GetGatewayResponseID(c))
 }
 
 func TestNormalizeSkipsOtherProtocolsAndLegacyCompletions(t *testing.T) {

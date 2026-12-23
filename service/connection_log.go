@@ -1,10 +1,13 @@
 package service
 
 import (
+	"math"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -220,9 +223,48 @@ func SettleConnectionTokens(requestID string, inputTokens, outputTokens int) {
 	notifyConnectionLogChange()
 }
 
-// UpdateConnectionOutputText publishes an estimated output-token count while a
-// stream is active. The final upstream usage replaces this estimate at settle.
+// ConnectionOutputCounter belongs to one stream attempt. Keep its zero value
+// alongside the response builder so the log never retains the sampled text.
+type ConnectionOutputCounter struct {
+	model    string
+	provider Provider
+	prefix   string
+	estimate tokenEstimate
+	tokens   int
+}
+
+func (c *ConnectionOutputCounter) count(text, model string) int {
+	if c.prefix == "" || c.model != model || !strings.HasPrefix(text, c.prefix) {
+		*c = ConnectionOutputCounter{}
+		if common.IsOpenAITextModel(model) {
+			// BPE merges can cross the boundary of the previous sample.
+			return CountTextToken(text, model)
+		}
+		c.model = model
+		c.provider = providerForModel(model)
+	}
+	if len(text) == len(c.prefix) {
+		return c.tokens
+	}
+	c.tokens = c.estimate.append(text[len(c.prefix):], c.provider)
+	c.prefix = text
+	if r, size := utf8.DecodeLastRuneInString(text); r == utf8.RuneError && size == 1 {
+		// More bytes may complete a truncated rune. Recount the next sample.
+		c.prefix = ""
+	}
+	return c.tokens
+}
+
+// UpdateConnectionOutputText publishes a one-off estimate. For streaming updates,
+// reuse a ConnectionOutputCounter per stream attempt to avoid recounting the prefix.
 func UpdateConnectionOutputText(requestID, text, model string, extraTokens int) {
+	var output ConnectionOutputCounter
+	output.Update(requestID, text, model, extraTokens)
+}
+
+// Update publishes an estimate for the full text and cumulative tool tokens.
+// The final upstream usage replaces this estimate at settlement.
+func (c *ConnectionOutputCounter) Update(requestID, text, model string, extraTokens int) {
 	if text == "" {
 		return
 	}
@@ -243,12 +285,11 @@ func UpdateConnectionOutputText(requestID, text, model string, extraTokens int) 
 	}
 	record.lastOutputCountAt = time.Now()
 	record.outputVisible.Store(true)
-	// Recount the whole text instead of only the new suffix. A suffix loses the BPE
-	// merges at its left boundary, so live estimates could drift away from the
-	// upstream usage and then jump when the request settled.
-	totalTokens := CountTextToken(text, model) + extraTokens
-	if totalTokens < 0 {
-		totalTokens = 0
+	totalTokens := c.count(text, model)
+	if extraTokens > 0 && totalTokens > math.MaxInt-extraTokens {
+		totalTokens = math.MaxInt
+	} else {
+		totalTokens = max(0, totalTokens+extraTokens)
 	}
 	delta := int64(totalTokens - record.lastOutputTotal)
 	record.lastOutputTotal = totalTokens

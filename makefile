@@ -8,7 +8,21 @@ DEV_POSTGRES_DB = new-api
 DEV_POSTGRES_USER = root
 DEV_SQLITE_PATH ?= one-api.db
 
+RUST_TOKEN_DIR := rust/token-estimator
+RUST_TOKEN_LIB := target/release/libtoken_estimator.a
+# Resolve the host inside the crate, only when a native recipe runs.
+RUST_TOKEN_NATIVE = set -eu; cd $(RUST_TOKEN_DIR); \
+	version=$$(rustc -vV); \
+	host=$$(printf '%s\n' "$$version" | sed -nE 's/^host: ([[:alnum:]_]+-[[:alnum:]_.-]+-[[:alnum:]_.-]+)$$/\1/p'); \
+	test -n "$$host"
+# Go does not track external archives in its build cache. Key the cgo build on the release archive.
+RUST_TOKEN_GO = set -eu; sum=$$(cksum < $(RUST_TOKEN_DIR)/$(RUST_TOKEN_LIB)); sum=$${sum%% *}; \
+	case "$$sum" in ''|*[!0-9]*) exit 1 ;; esac; \
+	flags=$$(go env CGO_CFLAGS); \
+	GOWORK=off CGO_ENABLED=1 CGO_CFLAGS="$$flags -DRUST_TOKEN_CKSUM=$$sum" go
+
 .PHONY: all build-web build-all-web start-api dev dev-api dev-api-rebuild dev-web reset-setup test
+.PHONY: rust-token test-rust build-rust
 
 all: build-all-web start-api
 
@@ -18,6 +32,26 @@ build-web:
 	@cd $(WEB_DIR) && DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION=$$(cat ../VERSION) bun run build
 
 build-all-web: build-web
+
+# Optional native token estimator and stream visibility scanner: Cargo (Rust 1.85+), Go and a C toolchain.
+# The full binary also needs Bun.
+# Publish only the explicit host build at the path cgo shares with plain cargo build --release.
+rust-token:
+	$(RUST_TOKEN_NATIVE); \
+	cargo build --locked --release --target "$$host" --target-dir target; \
+	src="target/$$host/release/$(notdir $(RUST_TOKEN_LIB))"; \
+	test -f "$$src"; test -s "$$src"; \
+	mkdir -p target/release; \
+	tmp=$$(mktemp $(RUST_TOKEN_LIB).XXXXXX); \
+	trap 'rm -f "$$tmp"' EXIT; \
+	cp "$$src" "$$tmp"; mv -f "$$tmp" $(RUST_TOKEN_LIB)
+
+test-rust: rust-token
+	$(RUST_TOKEN_NATIVE); cargo test --locked --target "$$host" --target-dir target
+	$(RUST_TOKEN_GO) test -tags rusttoken ./common ./service ./relay/helper ./relay/channel/openai ./relay/channel/claude ./relay/channel/gemini
+
+build-rust: rust-token build-web
+	$(RUST_TOKEN_GO) build -tags rusttoken -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$$(cat VERSION)'" -o new-api .
 
 start-api:
 	@echo "Starting api dev server..."

@@ -106,28 +106,28 @@ func ProcessStreamResponse(streamResponse dto.ChatCompletionsStreamResponse, res
 	return nil
 }
 
-func processTokenData(relayMode int, data string, responseTextBuilder *strings.Builder, toolCount *int) error {
+func processTokenData(relayMode int, data string, text *strings.Builder, toolCount *int, tools *streamToolCalls) error {
+	// 非 Chat 模式也收集工具调用，但仅 Chat 模式上报该 DTO 的解析错误。
+	var chat dto.ChatCompletionsStreamResponse
+	if err := common.UnmarshalJsonStr(data, &chat); err == nil {
+		tools.collect(chat.Choices)
+	} else if relayMode == relayconstant.RelayModeChatCompletions {
+		return err
+	}
+
 	switch relayMode {
 	case relayconstant.RelayModeChatCompletions:
-		var streamResponse dto.ChatCompletionsStreamResponse
-		if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
-			return err
-		}
-		return ProcessStreamResponse(streamResponse, responseTextBuilder, toolCount)
+		return ProcessStreamResponse(chat, text, toolCount)
 	case relayconstant.RelayModeCompletions:
-		var streamResponse dto.CompletionsStreamResponse
-		if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
+		var completion dto.CompletionsStreamResponse
+		if err := common.UnmarshalJsonStr(data, &completion); err != nil {
 			return err
 		}
-		processCompletionsStreamResponse(streamResponse, responseTextBuilder)
+		for _, choice := range completion.Choices {
+			text.WriteString(choice.Text)
+		}
 	}
 	return nil
-}
-
-func processCompletionsStreamResponse(streamResponse dto.CompletionsStreamResponse, responseTextBuilder *strings.Builder) {
-	for _, choice := range streamResponse.Choices {
-		responseTextBuilder.WriteString(choice.Text)
-	}
 }
 
 func handleLastResponse(lastStreamData string, responseId *string, createAt *int64,

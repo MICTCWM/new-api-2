@@ -2,10 +2,13 @@ package service
 
 import (
 	"fmt"
+	"math"
+	"strings"
 	"testing"
 	"time"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -95,7 +98,102 @@ func TestConnectionStateTransitions(t *testing.T) {
 	require.Zero(t, snapshot.TotalInputTokens)
 }
 
-func TestUpdateConnectionOutputTextRecountsWholeTextForCadence(t *testing.T) {
+func TestConnectionOutputCounterMatchesFullEstimate(t *testing.T) {
+	const requestID = "conn-output-estimate"
+	cleanupConnection(t, requestID)
+	RegisterConnection(newTestRelayInfo(requestID, true), "alice", 100)
+	record := lookupConnection(requestID)
+	require.NotNil(t, record)
+
+	var output ConnectionOutputCounter
+	for _, sample := range []struct{ model, text string }{
+		{"claude", "ver"},
+		{"claude", "version"},
+		{"claude", "version1"},
+		{"claude", "version123"},
+		{"claude", "version123"},
+		{"claude", "version123中文"},
+		{"claude", "version"},
+		{"claude", "中文!"}, // same byte length, different content
+		{"claude", "中文!\xf0\x9f"},
+		{"claude", "中文!\U0001F680"},
+		{"gemini", "中文!\U0001F680"},
+		{"gemini", "中文!\U0001F680 next"},
+		{"deepseek-chat", "中文!\U0001F680 next"},
+	} {
+		record.lastOutputCountAt = time.Time{}
+		output.Update(requestID, sample.text, sample.model, 0)
+		item := record.toItem(connectionLogNowMS())
+		require.NotNil(t, item.OutputTokens)
+		assert.EqualValues(t, CountTextToken(sample.text, sample.model), *item.OutputTokens, "%s: %q", sample.model, sample.text)
+	}
+}
+
+func TestConnectionOutputCounterUsesNativeIntRange(t *testing.T) {
+	var output ConnectionOutputCounter
+	output.count("@", "gemini")
+	// Seed the accumulated weight of 899,999,999 @ signs without allocating the prefix.
+	output.estimate.sum = 2_249_999_997.5
+	want := min(int64(math.MaxInt), 2_250_000_000)
+	assert.Equal(t, want, int64(output.count("@@", "gemini")))
+
+	output.estimate.sum = float64(math.MaxInt)
+	assert.Equal(t, math.MaxInt, output.count("@@@", "gemini"))
+}
+
+func TestConnectionOutputCounterBoundsExtraTokens(t *testing.T) {
+	const requestID = "conn-output-extra-bounds"
+	cleanupConnection(t, requestID)
+	RegisterConnection(newTestRelayInfo(requestID, true), "alice", 100)
+	record := lookupConnection(requestID)
+	require.NotNil(t, record)
+
+	var output ConnectionOutputCounter
+	for _, tc := range []struct{ extra, want int }{
+		{math.MaxInt, math.MaxInt},
+		{-1, 1},
+		{math.MinInt, 0},
+	} {
+		record.lastOutputCountAt = time.Time{}
+		output.Update(requestID, "abc", "claude", tc.extra)
+		item := record.toItem(connectionLogNowMS())
+		require.NotNil(t, item.OutputTokens)
+		assert.EqualValues(t, tc.want, *item.OutputTokens, "extra=%d", tc.extra)
+	}
+}
+
+func TestConnectionOutputCounterIncludesThrottledTextAndToolTokens(t *testing.T) {
+	const requestID = "conn-output-throttle"
+	const model = "claude"
+	cleanupConnection(t, requestID)
+	RegisterConnection(newTestRelayInfo(requestID, true), "alice", 100)
+	record := lookupConnection(requestID)
+	require.NotNil(t, record)
+
+	var output ConnectionOutputCounter
+	output.Update(requestID, "one", model, 0)
+	record.lastOutputCountAt = time.Now().Add(time.Hour)
+	output.Update(requestID, "one two", model, 7)
+	item := record.toItem(connectionLogNowMS())
+	require.NotNil(t, item.OutputTokens)
+	assert.EqualValues(t, CountTextToken("one", model), *item.OutputTokens)
+
+	const text = "one two three"
+	for _, extra := range []int{7, 14, 14} {
+		record.lastOutputCountAt = time.Time{}
+		output.Update(requestID, text, model, extra)
+		item = record.toItem(connectionLogNowMS())
+		require.NotNil(t, item.OutputTokens)
+		assert.EqualValues(t, CountTextToken(text, model)+extra, *item.OutputTokens)
+	}
+	var cadenceTotal int64
+	for _, tokens := range item.OutputCadence {
+		cadenceTotal += tokens
+	}
+	assert.Equal(t, *item.OutputTokens, cadenceTotal)
+}
+
+func TestConnectionOutputCounterRecountsBPEForCadence(t *testing.T) {
 	requestID := "conn-output-cadence"
 	cleanupConnection(t, requestID)
 
@@ -104,12 +202,12 @@ func TestUpdateConnectionOutputTextRecountsWholeTextForCadence(t *testing.T) {
 
 	record := lookupConnection(requestID)
 	require.NotNil(t, record)
-	record.lastOutputCountAt = time.Now().Add(-time.Second)
-	UpdateConnectionOutputText(requestID, "The quick brown fox", "gpt-4o", 0)
+	var output ConnectionOutputCounter
+	output.Update(requestID, "The quick brown f", "gpt-4o", 0)
 
 	// Force the next update past the 100ms throttle without sleeping.
-	record.lastOutputCountAt = time.Now().Add(-time.Second)
-	UpdateConnectionOutputText(requestID, "The quick brown fox jumps over the lazy dog", "gpt-4o", 0)
+	record.lastOutputCountAt = time.Time{}
+	output.Update(requestID, "The quick brown fox jumps over the lazy dog", "gpt-4o", 0)
 
 	item := findItem(GetConnectionLogSnapshot().Items, requestID)
 	require.NotNil(t, item)
@@ -133,20 +231,35 @@ func TestSettledUsageWinsOverLateOutputEstimate(t *testing.T) {
 	MarkConnectionFirstToken(requestID)
 	record := lookupConnection(requestID)
 	require.NotNil(t, record)
-	record.lastOutputCountAt = time.Now().Add(-time.Second)
-	UpdateConnectionOutputText(requestID, "a short estimate", "gpt-4o", 0)
+	UpdateConnectionOutputText(requestID, "a short estimate", "claude", 1)
+	assert.EqualValues(t, 6, record.output.Load())
 
 	SettleConnectionTokens(requestID, 100, 320)
 
 	// A late stream update must not replace the real upstream usage.
-	record.lastOutputCountAt = time.Now().Add(-time.Second)
-	UpdateConnectionOutputText(requestID, "a much longer late estimate", "gpt-4o", 0)
+	record.lastOutputCountAt = time.Time{}
+	UpdateConnectionOutputText(requestID, "a short estimate with a late suffix", "claude", 0)
 	FinishConnection(requestID)
 
 	item := findItem(GetConnectionLogSnapshot().Items, requestID)
 	require.NotNil(t, item)
 	require.NotNil(t, item.OutputTokens)
 	require.EqualValues(t, 320, *item.OutputTokens)
+}
+
+func BenchmarkEstimateTokenStreamIncremental(b *testing.B) {
+	text := strings.Repeat(tokenBenchmarkChunk, 32)
+	b.ReportAllocs()
+	b.SetBytes(int64(len(text)))
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			var output ConnectionOutputCounter
+			for end := len(tokenBenchmarkChunk); end <= len(text); end += len(tokenBenchmarkChunk) {
+				output.count(text[:end], "claude")
+			}
+		}
+	})
 }
 
 func TestNonStreamConnectionHasNoTTFT(t *testing.T) {
