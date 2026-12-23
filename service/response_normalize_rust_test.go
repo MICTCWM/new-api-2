@@ -12,7 +12,9 @@ import (
 )
 
 func TestNormalizeRustChatChunkMatchesGo(t *testing.T) {
-	const id = "chatcmpl-gateway"
+	c := ginJSONContext(t, "/v1/chat/completions", "{}")
+	installResponseProtocol(c, types.RelayFormatOpenAI)
+	id := GetGatewayResponseID(c)
 	for _, tc := range []struct{ name, data string }{
 		{"id first", `{"id":"upstream","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"你好🌍 } ] {"},"finish_reason":null}]}`},
 		{"id last", `{"object":"chat.completion.chunk","choices":[{"delta":{"reasoning_content":"想一想","content":null}}],"id":"旧"}`},
@@ -21,69 +23,87 @@ func TestNormalizeRustChatChunkMatchesGo(t *testing.T) {
 			"choices" : [ { "delta" : {   } , "index" : 0 } ],
 			"id" : "" , "object" : "chat.completion.chunk"  }`},
 		{"nullable fields", `{"object":"chat.completion.chunk","service_tier":"default","choices":[{"logprobs":null,"delta":{"content":" x " }} ],"usage":null}`},
-		{"same id missing fields", `{"id":"chatcmpl-gateway","object":"chat.completion.chunk","system_fingerprint":null,"choices":[{"delta":{"refusal":null}}]}`},
+		{"reasoning aliases", `{"object":"chat.completion.chunk","choices":[{"delta":{"content":"provider","reasoning":"alt","reasoning_content":"想"}}]}`},
+		{"same id missing fields", `{"id":"` + id + `","object":"chat.completion.chunk","system_fingerprint":null,"choices":[{"delta":{"refusal":null}}]}`},
 		{"id only", `{"object":"chat.completion.chunk","choices":[{"delta":{"refusal":null},"logprobs":null}],"id":"orig","system_fingerprint":"fp","service_tier":null}`},
-		{"normalized", `{"object":"chat.completion.chunk","choices":[{"delta":{"refusal":null},"logprobs":null}],"id":"chatcmpl-gateway","service_tier":null,"system_fingerprint":null}`},
+		{"normalized", `{"object":"chat.completion.chunk","choices":[{"delta":{"refusal":null},"logprobs":null}],"id":"` + id + `","service_tier":null,"system_fingerprint":null}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := ginJSONContext(t, "/v1/chat/completions", "{}")
-			installResponseProtocol(c, types.RelayFormatOpenAI)
-			c.Set(gatewayResponseIDContextKey, id)
 			want, wantChanged := normalizeOpenAIChatResponseGo(c, tc.data, id)
 			got, changed, ok := common.TryNormalizeChatChunk(tc.data, id)
 			require.True(t, ok, "expected native edit plan")
 			assert.Equal(t, want, got)
 			assert.Equal(t, wantChanged, changed)
-			got, changed = normalizeOpenAIChatResponse(c, tc.data)
-			assert.Equal(t, want, got)
-			assert.Equal(t, wantChanged, changed)
+			assertStreamFilters(t, c, tc.data, want, "")
 		})
 	}
 }
 
+func TestRustChatEditsRejectInternalFields(t *testing.T) {
+	// A native hit skips the Go key walk. Check the union of its deny lists
+	// against all three object boundaries and the allowed scalar types.
+	const prefix = `{"object":"chat.completion.chunk","choices":[{`
+	for _, key := range internalResponseKeyLiterals {
+		for _, value := range []string{`null`, `1`, `"private"`} {
+			field := string(key) + `:` + value
+			for _, data := range []string{
+				prefix + `"delta":{}}],` + field + `}`,
+				prefix + `"delta":{},` + field + `}]}`,
+				prefix + `"delta":{` + field + `}}]}`,
+			} {
+				_, _, ok := common.TryNormalizeChatChunk(data, "gateway")
+				assert.False(t, ok, "unsafe edit plan for %s", data)
+			}
+		}
+	}
+}
+
 func TestNormalizeRustChatChunkFallback(t *testing.T) {
-	const frame = `{"object":"chat.completion.chunk","choices":[{"delta":{"content":"hi"}}]}`
-	for _, tc := range []struct{ name, data string }{
-		{"leading whitespace", " " + frame},
-		{"trailing whitespace", frame + "\n"},
-		{"unknown", `{"object":"chat.completion.chunk","choices":[{"delta":{}}],"extra":true}`},
-		{"internal", `{"object":"chat.completion.chunk","choices":[{"delta":{"provider":"private"}}]}`},
-		{"duplicate key", `{"object":"chat.completion.chunk","choices":[{"delta":{"content":"a","content":"b"}}]}`},
-		{"duplicate id", `{"id":"a","object":"chat.completion.chunk","choices":[{"delta":{}}],"id":"b"}`},
-		{"escaped text", `{"object":"chat.completion.chunk","choices":[{"delta":{"content":"a\nb"}}]}`},
-		{"multiple choices", `{"object":"chat.completion.chunk","choices":[{"delta":{}},{"delta":{}}]}`},
-		{"missing object", `{"choices":[{"delta":{}}]}`},
-		{"non stream", `{"object":"chat.completion","choices":[{"message":{"content":"answer"}}]}`},
-		{"invalid id type", `{"id":null,"object":"chat.completion.chunk","choices":[{"delta":{}}]}`},
-		{"null delta", `{"object":"chat.completion.chunk","choices":[{"delta":null}]}`},
-		{"structured logprobs", `{"object":"chat.completion.chunk","choices":[{"delta":{"refusal":"blocked"},"logprobs":{"content":[]}}]}`},
+	c := ginJSONContext(t, "/v1/chat/completions", "{}")
+	installResponseProtocol(c, types.RelayFormatOpenAI)
+	id := GetGatewayResponseID(c)
+	const prefix = `{"object":"chat.completion.chunk","choices":[`
+	const frame = prefix + `{"delta":{"content":"hi"}}]}`
+	const hi = prefix + `{"delta":{"content":"hi","refusal":null},"logprobs":null}]`
+	const empty = `{"delta":{"refusal":null},"logprobs":null}`
+	const usage = `,"usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}`
+	const nulls = `,"service_tier":null,"system_fingerprint":null}`
+	suffix := `,"id":"` + id + `"` + nulls
+	for _, tc := range []struct{ name, data, want string }{
+		{"leading whitespace", " " + frame, hi + suffix},
+		{"trailing whitespace", frame + "\n", hi + suffix},
+		{"unknown", prefix + `{"delta":{}}],"extra":true}`, prefix + empty + `],"extra":true` + suffix},
+		{"internal", prefix + `{"delta":{"content":"hi","provider":"private"}}]}`, hi + suffix},
+		{"usage", prefix + `{"delta":{}}]` + usage + `}`, prefix + empty + `]` + usage + suffix},
+		{"escaped choices", `{"object":"chat.completion.chunk","cho\u0069ces":[{"delta":{}}]}`, `{"object":"chat.completion.chunk","cho\u0069ces":[` + empty + `]` + suffix},
+		{"duplicate key", prefix + `{"delta":{"content":"a","content":"b"}}]}`, prefix + `{"delta":{"content":"a","content":"b","refusal":null},"logprobs":null}]` + suffix},
+		{"duplicate id", prefix + `{"delta":{}}],"id":"a","id":"b"}`, prefix + empty + `],"id":"` + id + `"` + suffix},
+		{"escaped text", prefix + `{"delta":{"content":"a\nb"}}]}`, prefix + `{"delta":{"content":"a\nb","refusal":null},"logprobs":null}]` + suffix},
+		{"multiple choices", prefix + `{"delta":{}},{"delta":{}}]}`, prefix + empty + `,` + empty + `]` + suffix},
+		{"missing object", `{"choices":[{"delta":{}}]}`, `{"choices":[` + empty + `]` + suffix},
+		{"non stream", `{"object":"chat.completion","choices":[{"message":{"content":"answer"}}]}`, `{"object":"chat.completion","choices":[{"message":{"content":"answer","refusal":null},"logprobs":null}]` + suffix},
+		{"invalid id type", prefix + `{"delta":{}}],"id":null}`, prefix + empty + `]` + suffix},
+		{"null delta", prefix + `{"delta":null}]}`, prefix + empty + `]` + suffix},
+		{"structured logprobs", prefix + `{"delta":{"refusal":"blocked"},"logprobs":{"content":[]}}]}`, prefix + `{"delta":{"refusal":"blocked"},"logprobs":{"content":[]}}]` + suffix},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := ginJSONContext(t, "/v1/chat/completions", "{}")
-			id := GetGatewayResponseID(c)
 			_, _, ok := common.TryNormalizeChatChunk(tc.data, id)
 			require.False(t, ok)
-			want, wantChanged := normalizeOpenAIChatResponseGo(c, tc.data, id)
-			got, changed := normalizeOpenAIChatResponse(c, tc.data)
-			assert.Equal(t, want, got)
-			assert.Equal(t, wantChanged, changed)
+			assertStreamFilters(t, c, tc.data, tc.want, "")
 		})
 	}
 	for _, data := range []string{frame[:len(frame)-1], frame + `{}`, `{"object":"chat.completion.chunk","choices":[{"delta":{}}],}`} {
-		_, _, ok := common.TryNormalizeChatChunk(data, "gateway")
+		_, _, ok := common.TryNormalizeChatChunk(data, id)
 		assert.False(t, ok, data)
-		frames, handled := RewriteStreamChunk(nil, data)
-		assert.False(t, handled)
-		assert.Empty(t, frames)
+		assertStreamFilters(t, c, data, data, "")
 	}
-	for _, id := range []string{`quoted"id`, `back\slash`, "line\nbreak"} {
-		c := ginJSONContext(t, "/v1/chat/completions", "{}")
-		c.Set(gatewayResponseIDContextKey, id)
-		_, _, ok := common.TryNormalizeChatChunk(frame, id)
+	for _, unsafeID := range []string{`quoted"id`, `back\slash`, "line\nbreak"} {
+		_, _, ok := common.TryNormalizeChatChunk(frame, unsafeID)
 		require.False(t, ok)
-		want, _ := normalizeOpenAIChatResponseGo(c, frame, id)
-		got, changed := normalizeOpenAIChatResponse(c, frame)
-		assert.True(t, changed)
-		assert.Equal(t, want, got)
+		quoted, err := common.Marshal(unsafeID)
+		require.NoError(t, err)
+		c.Set(gatewayResponseIDContextKey, unsafeID)
+		want := hi + `,"id":` + string(quoted) + nulls
+		assertStreamFilters(t, c, frame, want, "")
 	}
 }

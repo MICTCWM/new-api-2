@@ -5,6 +5,7 @@ package service
 
 import (
 	"bytes"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -37,7 +38,28 @@ var openAIInternalResponseKeys = [...]string{
 	"billing_usage",
 	"claude_cache_creation_5_m_tokens",
 	"claude_cache_creation_1_h_tokens",
+	"cache_creation_input_tokens",
+	"cache_read_input_tokens",
 }
+
+var chatInternalResponseKeys = [...]string{
+	"input_tokens", "output_tokens", "input_tokens_details",
+}
+
+var responsesInternalResponseKeys = [...]string{
+	"prompt_tokens", "completion_tokens", "prompt_tokens_details", "completion_tokens_details",
+}
+
+// Keep the raw prefilter in sync with the protocol-specific path walk.
+var internalResponseKeyLiterals = func() [][]byte {
+	keys := slices.Concat(internalResponseKeys[:], openAIInternalResponseKeys[:],
+		chatInternalResponseKeys[:], responsesInternalResponseKeys[:])
+	literals := make([][]byte, len(keys))
+	for i, key := range keys {
+		literals[i] = []byte(`"` + key + `"`)
+	}
+	return literals
+}()
 
 // responseProtocol distinguishes the two OpenAI-compatible response shapes that
 // share the generic Usage struct. Chat Completions uses prompt/completion
@@ -51,77 +73,30 @@ const (
 	responseProtocolOpenAIResponses
 )
 
-// The two cache_* counters are official Claude usage fields, so they are only
-// internal for OpenAI-family payloads.
-func openAIOnlyInternalKey(key string) bool {
-	return key == "cache_creation_input_tokens" || key == "cache_read_input_tokens"
-}
-
-// chatOnlyInternalKey drops Responses-shaped usage fields from a Chat
-// Completions payload; they are not part of the Chat Completions schema.
-func chatOnlyInternalKey(key string) bool {
-	return key == "input_tokens" || key == "output_tokens" || key == "input_tokens_details"
-}
-
-// responsesOnlyInternalKey drops Chat-shaped usage fields from a Responses
-// payload; they are not part of the Responses schema.
-func responsesOnlyInternalKey(key string) bool {
-	return key == "prompt_tokens" ||
-		key == "completion_tokens" ||
-		key == "prompt_tokens_details" ||
-		key == "completion_tokens_details"
-}
-
 func isInternalResponseKey(key string, protocol responseProtocol) bool {
-	for _, candidate := range internalResponseKeys {
-		if candidate == key {
-			return true
-		}
+	if slices.Contains(internalResponseKeys[:], key) {
+		return true
 	}
 	if protocol == responseProtocolOther {
 		return false
 	}
-	for _, candidate := range openAIInternalResponseKeys {
-		if candidate == key {
-			return true
-		}
-	}
-	if openAIOnlyInternalKey(key) {
+	if slices.Contains(openAIInternalResponseKeys[:], key) {
 		return true
 	}
 	if protocol == responseProtocolOpenAIChat {
-		return chatOnlyInternalKey(key)
+		return slices.Contains(chatInternalResponseKeys[:], key)
 	}
-	return responsesOnlyInternalKey(key)
+	return slices.Contains(responsesInternalResponseKeys[:], key)
 }
 
-// containsInternalResponseKey is a raw-text prefilter: payloads without any
-// blacklisted key literal keep their original bytes and pay no re-parse cost.
-// A literal found inside a string value is a false positive, which is harmless
-// because the path walk below is key-position aware.
+// A Unicode escape can hide any part of a key. Leave those frames and any
+// literal matches to the protocol-aware walk, which only inspects decoded keys.
 func containsInternalResponseKey(data []byte) bool {
-	for _, key := range internalResponseKeys {
-		if bytes.Contains(data, []byte(`"`+key+`"`)) {
-			return true
-		}
+	if bytes.Contains(data, []byte(`\u`)) {
+		return true
 	}
-	for _, key := range []string{
-		"usage_semantic",
-		"usage_source",
-		"billing_usage",
-		"claude_cache_creation_5_m_tokens",
-		"claude_cache_creation_1_h_tokens",
-		"cache_creation_input_tokens",
-		"cache_read_input_tokens",
-		"input_tokens",
-		"output_tokens",
-		"input_tokens_details",
-		"prompt_tokens",
-		"completion_tokens",
-		"prompt_tokens_details",
-		"completion_tokens_details",
-	} {
-		if bytes.Contains(data, []byte(`"`+key+`"`)) {
+	for _, literal := range internalResponseKeyLiterals {
+		if bytes.Contains(data, literal) {
 			return true
 		}
 	}
@@ -153,6 +128,10 @@ func sanitizeInternalResponseFields(data string) (string, bool) {
 	if !containsInternalResponseKey([]byte(data)) {
 		return data, false
 	}
+	return stripInternalResponseFields(data)
+}
+
+func stripInternalResponseFields(data string) (string, bool) {
 	protocol := detectResponseProtocol(data)
 	changed := false
 	for {
@@ -175,7 +154,7 @@ func sanitizeInternalResponseBytes(data []byte) ([]byte, bool) {
 	if !containsInternalResponseKey(data) {
 		return data, false
 	}
-	sanitized, changed := sanitizeInternalResponseFields(string(data))
+	sanitized, changed := stripInternalResponseFields(string(data))
 	if !changed {
 		return data, false
 	}
@@ -261,7 +240,7 @@ func escapePathSegment(key string) string {
 	builder.Grow(len(key) + 4)
 	for _, r := range key {
 		switch r {
-		case '.', '#', '*', '?', '@', '[', ']', '\\':
+		case '.', '|', ':', '#', '*', '?', '@', '!', '[', ']', '{', '}', '\\':
 			builder.WriteRune('\\')
 		}
 		builder.WriteRune(r)

@@ -56,7 +56,7 @@ func installResponseProtocol(c *gin.Context, format types.RelayFormat) {
 // them. Existing non-null standard values are preserved; missing keys are
 // emitted as explicit JSON null.
 func normalizeOpenAIChatResponse(c *gin.Context, data string) (string, bool) {
-	if data == "" || !strings.Contains(data, `"choices"`) || !isOpenAIChatPayload(c, data) {
+	if !isOpenAIChatPayload(c, data) {
 		return data, false
 	}
 
@@ -69,7 +69,12 @@ func normalizeOpenAIChatResponse(c *gin.Context, data string) (string, bool) {
 
 func normalizeOpenAIChatResponseGo(c *gin.Context, data, id string) (string, bool) {
 	changed := false
-	if currentID := gjson.Get(data, "id"); currentID.Type != gjson.String || currentID.String() != id {
+	currentID := gjson.Get(data, "id")
+	// sjson.Set only edits the first ID, but clients may read the last one.
+	rest := data[currentID.Index+len(currentID.Raw):]
+	if currentID.Exists() && (strings.Contains(rest, `"id"`) || strings.Contains(rest, `\u`)) {
+		data, changed = normalizeRepeatedChatIDs(data, id)
+	} else if currentID.Type != gjson.String || currentID.String() != id {
 		if updated, err := sjson.Set(data, "id", id); err == nil {
 			data = updated
 			changed = true
@@ -117,6 +122,32 @@ func normalizeOpenAIChatResponseGo(c *gin.Context, data, id string) (string, boo
 	return data, changed
 }
 
+// Walk only root members: tool calls can carry their own IDs. Replace just
+// the value spans so key escapes, whitespace and unrelated fields survive.
+func normalizeRepeatedChatIDs(data, id string) (string, bool) {
+	var out strings.Builder
+	var quoted []byte
+	start := 0
+	gjson.Parse(data).ForEach(func(key, value gjson.Result) bool {
+		if key.Str != "id" || (value.Type == gjson.String && value.Str == id) {
+			return true
+		}
+		if start == 0 {
+			quoted, _ = common.Marshal(id)
+			out.Grow(len(data))
+		}
+		out.WriteString(data[start:value.Index])
+		out.Write(quoted)
+		start = value.Index + len(value.Raw)
+		return true
+	})
+	if start == 0 {
+		return data, false
+	}
+	out.WriteString(data[start:])
+	return out.String(), true
+}
+
 func ensureJSONNullField(data, path string, changed bool) (string, bool) {
 	if gjson.Get(data, path).Exists() {
 		return data, changed
@@ -144,6 +175,10 @@ func openAIProtocolMarker(c *gin.Context) (marked bool, openAI bool) {
 }
 
 func isOpenAIChatPayload(c *gin.Context, data string) bool {
+	// An escaped choices key still needs the same request ID on fallback.
+	if !strings.Contains(data, `"choices"`) && (!strings.Contains(data, `\u`) || !gjson.Get(data, "choices").Exists()) {
+		return false
+	}
 	marked, markerOpenAI := openAIProtocolMarker(c)
 	if marked && !markerOpenAI {
 		return false

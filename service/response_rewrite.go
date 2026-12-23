@@ -163,6 +163,40 @@ func streamChunkEventName(data string) string {
 	return gjson.Get(data, "type").String()
 }
 
+func prepareStreamChunk(c *gin.Context, data string) (result string, changed, valid bool) {
+	hideThinking := ShouldHideCommandThinking(c)
+	var triedID string
+	if _, openAI := openAIProtocolMarker(c); openAI && !hideThinking {
+		triedID = c.GetString(gatewayResponseIDContextKey)
+	}
+	if triedID != "" {
+		// newapi_chat_edits consumes the entire document. Its closed root,
+		// choice and delta schemas exclude every internal key and allow no
+		// opaque subtrees. Reasoning, however, is a permitted delta field.
+		if normalized, edited, ok := common.TryNormalizeChatChunk(data, triedID); ok {
+			return normalized, edited, true
+		}
+	}
+	if !gjson.Valid(data) {
+		return data, false, false
+	}
+	data, changed = sanitizeInternalResponseFields(data)
+	if hideThinking {
+		var stripped bool
+		data, stripped = stripChatThinkingFields(data)
+		changed = changed || stripped
+	}
+	// Stripping can turn a rejected frame into a simple chat chunk. Keep the
+	// normalizer's native path unless it already rejected these exact bytes.
+	var normalized bool
+	if triedID == "" || changed {
+		data, normalized = normalizeOpenAIChatResponse(c, data)
+	} else if isOpenAIChatPayload(c, data) {
+		data, normalized = normalizeOpenAIChatResponseGo(c, data, triedID)
+	}
+	return data, changed || normalized, true
+}
+
 // RewriteStreamChunk rewrites one already-converted streaming chunk. handled
 // reports whether the outbound payload is owned by this hook: when true the
 // caller must write exactly the returned frames (which may include a flushed
@@ -176,52 +210,26 @@ func streamChunkEventName(data string) string {
 // installed. When both a strip and the rewriter apply, the rewriter runs on the
 // stripped payload.
 func RewriteStreamChunk(c *gin.Context, data string) ([]ResponseRewriteFrame, bool) {
-	if data == "" || !gjson.Valid(data) {
+	data, owned, valid := prepareStreamChunk(c, data)
+	if !valid {
 		return nil, false
 	}
-	owned := false
-	if sanitized, changed := sanitizeInternalResponseFields(data); changed {
-		data = sanitized
-		owned = true
-	}
-	hideThinking := ShouldHideCommandThinking(c)
-	if hideThinking {
-		stripped, changed := stripChatThinkingFields(data)
-		if changed {
-			data = stripped
-		} else {
-			hideThinking = false
+	if rewriter := getResponseRewriter(c); rewriter != nil {
+		switch rewriter.protocol {
+		case types.RelayFormatOpenAI:
+			return rewriter.rewriteChatChunk(data), true
+		case types.RelayFormatOpenAIResponses:
+			return rewriter.rewriteResponsesChunk(data), true
+		case types.RelayFormatClaude:
+			return rewriter.rewriteClaudeChunk(data), true
+		case types.RelayFormatGemini:
+			return rewriter.rewriteGeminiChunk(data), true
 		}
 	}
-	if normalized, changed := normalizeOpenAIChatResponse(c, data); changed {
-		data = normalized
-		owned = true
+	if owned {
+		return []ResponseRewriteFrame{{JSON: data, Event: streamChunkEventName(data)}}, true
 	}
-	rewriter := getResponseRewriter(c)
-	if rewriter == nil {
-		if owned || hideThinking {
-			return []ResponseRewriteFrame{{JSON: data, Event: streamChunkEventName(data)}}, true
-		}
-		return nil, false
-	}
-	switch rewriter.protocol {
-	case types.RelayFormatOpenAI:
-		return rewriter.rewriteChatChunk(data), true
-	case types.RelayFormatOpenAIResponses:
-		return rewriter.rewriteResponsesChunk(data), true
-	case types.RelayFormatClaude:
-		return rewriter.rewriteClaudeChunk(data), true
-	case types.RelayFormatGemini:
-		return rewriter.rewriteGeminiChunk(data), true
-	default:
-		// The rewriter does not own this protocol, but a strip still changed the
-		// payload: emit the stripped frame so the caller never writes the original
-		// internal-field or reasoning-bearing bytes back to the client.
-		if owned || hideThinking {
-			return []ResponseRewriteFrame{{JSON: data, Event: streamChunkEventName(data)}}, true
-		}
-		return nil, false
-	}
+	return nil, false
 }
 
 // RewriteStreamChunkImmediate 处理一个必须立即发往下游的 chunk。
@@ -232,36 +240,16 @@ func RewriteStreamChunk(c *gin.Context, data string) ([]ResponseRewriteFrame, bo
 // 首 token 之前到达，进入滞留缓冲就失去意义；调用点此时尚无任何上游文本写入，
 // 缓冲为空，所以不会造成帧序颠倒。
 func RewriteStreamChunkImmediate(c *gin.Context, data string) ([]ResponseRewriteFrame, bool) {
-	if data == "" || !gjson.Valid(data) {
+	data, owned, valid := prepareStreamChunk(c, data)
+	if !valid {
 		return nil, false
-	}
-	owned := false
-	if sanitized, changed := sanitizeInternalResponseFields(data); changed {
-		data = sanitized
-		owned = true
-	}
-	if ShouldHideCommandThinking(c) {
-		if stripped, changed := stripChatThinkingFields(data); changed {
-			data = stripped
-			owned = true
-		}
-	}
-	if normalized, changed := normalizeOpenAIChatResponse(c, data); changed {
-		data = normalized
-		owned = true
 	}
 	rewriter := getResponseRewriter(c)
-	if rewriter == nil {
-		if owned {
-			return []ResponseRewriteFrame{{JSON: data, Event: streamChunkEventName(data)}}, true
-		}
+	if rewriter == nil && !owned {
 		return nil, false
 	}
-	if rewriter.protocol == types.RelayFormatOpenAI {
-		if rewriter.rewriteModel {
-			data = rewriter.rewriteModelField(data, "model")
-		}
-		return []ResponseRewriteFrame{{JSON: data}}, true
+	if rewriter != nil && rewriter.protocol == types.RelayFormatOpenAI {
+		return []ResponseRewriteFrame{{JSON: rewriter.rewriteModelField(data, "model")}}, true
 	}
 	return []ResponseRewriteFrame{{JSON: data, Event: streamChunkEventName(data)}}, true
 }
@@ -347,15 +335,14 @@ func stripChatThinkingFields(data string) (string, bool) {
 			fmt.Sprintf("choices.%d.message.reasoning_content", index),
 			fmt.Sprintf("choices.%d.message.reasoning", index),
 		} {
-			if !gjson.Get(data, path).Exists() {
-				continue
+			for gjson.Get(data, path).Exists() {
+				updated, err := sjson.Delete(data, path)
+				if err != nil || updated == data {
+					break
+				}
+				data = updated
+				changed = true
 			}
-			updated, err := sjson.Delete(data, path)
-			if err != nil {
-				continue
-			}
-			data = updated
-			changed = true
 		}
 		return true
 	})
