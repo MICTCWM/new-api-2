@@ -335,8 +335,8 @@ func applyHeaderOverrideToRequest(req *http.Request, headerOverride map[string]s
 	}
 }
 
-// upstreamRequestContext returns the deadline installed for non-stream text
-// relays. Every other caller keeps the previous background-context behavior.
+// Keep the upstream deadline independent of the client. Streams only bridge
+// client cancellation while waiting for response headers.
 func upstreamRequestContext(info *common.RelayInfo) context.Context {
 	if info != nil && info.UpstreamContext != nil {
 		return info.UpstreamContext
@@ -350,25 +350,39 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		return nil, fmt.Errorf("prepare request body failed: %w", err)
 	}
 
-	resp, attempted, err := doApiRequestAttempt(a, c, info, prepared.first, prepared.firstSize, prepared.firstEncoding)
-	if prepared.compressed && attempted && shouldRetryGzipRequest(c, info, resp, err) {
+	var attempt upstreamAttempt
+	resp, err := attempt.doApiRequestAttempt(a, c, info, prepared.first, prepared.firstSize, prepared.firstEncoding)
+	if !prepared.compressed || !attempt.sent || !shouldRetryGzipRequest(resp, err) {
+		return resp, err
+	}
+
+	if info.IsStream && !info.FakeNonStream {
+		// The header wait has ended. Even a byte-limited drain can block forever
+		// if the upstream flushes a rejection and never writes a body.
 		if resp != nil && resp.Body != nil {
-			// Drain a bounded amount so the first connection can be reused before
-			// replaying the request with the original JSON.
+			_ = resp.Body.Close()
+		}
+		if waitErr := attempt.streamHeaderWaitError(c.Request.Context(), upstreamRequestContext(info)); waitErr != nil {
+			return nil, waitErr
+		}
+	} else {
+		if c.Request.Context().Err() != nil || upstreamRequestContext(info).Err() != nil {
+			return resp, err
+		}
+		if resp != nil && resp.Body != nil {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 			_ = resp.Body.Close()
 		}
-		logger.LogDebug(c, fmt.Sprintf(
-			"gzip request failed before a usable response (status=%d, original_bytes=%d, compressed_bytes=%d), retrying with original JSON",
-			responseStatus(resp), prepared.originalSize, prepared.compressedSize,
-		))
-		originalBody, originalSize, replayErr := prepared.original()
-		if replayErr != nil {
-			return nil, fmt.Errorf("replay original request body failed: %w", replayErr)
-		}
-		resp, _, err = doApiRequestAttempt(a, c, info, originalBody, originalSize, "")
 	}
-	return resp, err
+	logger.LogDebug(c, fmt.Sprintf(
+		"gzip request failed before a usable response (status=%d, original_bytes=%d, compressed_bytes=%d), retrying with original JSON",
+		responseStatus(resp), prepared.originalSize, prepared.compressedSize,
+	))
+	originalBody, originalSize, replayErr := prepared.original()
+	if replayErr != nil {
+		return nil, fmt.Errorf("replay original request body failed: %w", replayErr)
+	}
+	return attempt.doApiRequestAttempt(a, c, info, originalBody, originalSize, "")
 }
 
 func responseStatus(resp *http.Response) int {
@@ -378,15 +392,23 @@ func responseStatus(resp *http.Response) int {
 	return resp.StatusCode
 }
 
-func doApiRequestAttempt(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader, bodySize int64, contentEncoding string) (*http.Response, bool, error) {
+// ErrClientCanceledBeforeUpstream marks only cancellations before the first Client.Do.
+var ErrClientCanceledBeforeUpstream = errors.New("client disconnected before upstream request")
+
+// A gzip replay belongs to the same channel attempt as its compressed request.
+type upstreamAttempt struct {
+	sent bool
+}
+
+func (attempt *upstreamAttempt) doApiRequestAttempt(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader, bodySize int64, contentEncoding string) (*http.Response, error) {
 	fullRequestURL, err := a.GetRequestURL(info)
 	if err != nil {
-		return nil, false, fmt.Errorf("get request url failed: %w", err)
+		return nil, fmt.Errorf("get request url failed: %w", err)
 	}
 	logger.LogDebug(c, "fullRequestURL: %s", common.SanitizeURLForLog(fullRequestURL))
 	req, err := http.NewRequestWithContext(upstreamRequestContext(info), c.Request.Method, fullRequestURL, requestBody)
 	if err != nil {
-		return nil, false, fmt.Errorf("new request failed: %w", err)
+		return nil, fmt.Errorf("new request failed: %w", err)
 	}
 	ApplyUpstreamBodyMetadata(req, requestBody)
 	if bodySize >= 0 {
@@ -395,13 +417,13 @@ func doApiRequestAttempt(a Adaptor, c *gin.Context, info *common.RelayInfo, requ
 	headers := req.Header
 	err = a.SetupRequestHeader(c, &headers, info)
 	if err != nil {
-		return nil, false, fmt.Errorf("setup request header failed: %w", err)
+		return nil, fmt.Errorf("setup request header failed: %w", err)
 	}
 	// 在 SetupRequestHeader 之后应用 Header Override，确保用户设置优先级最高
 	// 这样可以覆盖默认的 Authorization header 设置
 	headerOverride, err := processHeaderOverride(info, c)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	applyHeaderOverrideToRequest(req, headerOverride)
 	// OpenCode session headers must stay internal to the OpenCode hop; let the
@@ -417,21 +439,24 @@ func doApiRequestAttempt(a Adaptor, c *gin.Context, info *common.RelayInfo, requ
 	} else {
 		req.Header.Del("Content-Encoding")
 	}
+	if err := attempt.checkStreamRequest(c, req, info); err != nil {
+		return nil, err
+	}
 	// Build the proxy-aware client before marking the attempt: a local proxy or
 	// transport configuration error must never be attributed to the upstream
 	// (and therefore never counted against a pool account).
 	client, err := service.GetHttpClientWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)
 	if err != nil {
-		return nil, false, fmt.Errorf("new proxy http client failed: %w", err)
+		return nil, fmt.Errorf("new proxy http client failed: %w", err)
 	}
 	if marker, ok := a.(UpstreamAttemptMarker); ok {
 		marker.MarkUpstreamAttempt(c)
 	}
-	resp, err := doRequestWithClient(c, req, info, client)
+	resp, err := attempt.doRequestWithClient(c, req, info, client)
 	if err != nil {
-		return nil, true, fmt.Errorf("do request failed: %w", err)
+		return nil, fmt.Errorf("do request failed: %w", err)
 	}
-	return resp, true, nil
+	return resp, nil
 }
 
 func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Response, error) {
@@ -586,13 +611,55 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)
 	}
-	return doRequestWithClient(c, req, info, client)
+	var attempt upstreamAttempt
+	return attempt.doRequestWithClient(c, req, info, client)
+}
+
+type streamResponseBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *streamResponseBody) Close() error {
+	b.cancel()
+	return b.ReadCloser.Close()
+}
+
+func (attempt *upstreamAttempt) streamHeaderWaitError(downstream, upstream context.Context) error {
+	if err := downstream.Err(); err != nil {
+		if attempt.sent {
+			err = fmt.Errorf("client disconnected while waiting for upstream headers: %w", err)
+		} else {
+			err = fmt.Errorf("%w: %w", ErrClientCanceledBeforeUpstream, err)
+		}
+		return types.NewErrorWithStatusCode(
+			err,
+			types.ErrorCodeClientCanceled, 499,
+			types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog(),
+		)
+	}
+	if err := upstream.Err(); err != nil {
+		return types.NewError(err, types.ErrorCodeDoRequestFailed)
+	}
+	return nil
+}
+
+// Before Client.Do the transport hasn't taken ownership of the request body.
+func (attempt *upstreamAttempt) checkStreamRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) error {
+	if !info.IsStream || info.FakeNonStream {
+		return nil
+	}
+	err := attempt.streamHeaderWaitError(c.Request.Context(), req.Context())
+	if err != nil && req.Body != nil {
+		_ = req.Body.Close()
+	}
+	return err
 }
 
 // doRequestWithClient sends req using an already-built client. Splitting this
 // out lets DoApiRequest build the client (and return local transport errors)
 // before marking the upstream attempt.
-func doRequestWithClient(c *gin.Context, req *http.Request, info *common.RelayInfo, client *http.Client) (*http.Response, error) {
+func (attempt *upstreamAttempt) doRequestWithClient(c *gin.Context, req *http.Request, info *common.RelayInfo, client *http.Client) (*http.Response, error) {
 	// Clients are cached and shared across channels, so override redirect
 	// behavior on a shallow copy instead of mutating the cached client. This
 	// still reuses its transport and connection pools, including HTTP/2's
@@ -630,7 +697,37 @@ func doRequestWithClient(c *gin.Context, req *http.Request, info *common.RelayIn
 		}
 	}
 
+	var cancelStream context.CancelFunc
+	var stopDisconnect func() bool
+	if info.IsStream && !info.FakeNonStream {
+		if err := attempt.checkStreamRequest(c, req, info); err != nil {
+			return nil, err
+		}
+		ctx, cancel := context.WithCancel(req.Context())
+		req = req.WithContext(ctx)
+		cancelStream = cancel
+		stopDisconnect = context.AfterFunc(c.Request.Context(), cancel)
+	}
+
+	attempt.sent = true
 	resp, err := relayClient.Do(req)
+	if stopDisconnect != nil {
+		// Stop doesn't wait for a queued callback. Check the source context
+		// after stopping, before handing a possibly canceled body to the scanner.
+		stopDisconnect()
+		if waitErr := attempt.streamHeaderWaitError(c.Request.Context(), req.Context()); waitErr != nil {
+			cancelStream()
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			return nil, waitErr
+		}
+		if err != nil || resp == nil {
+			cancelStream()
+		} else {
+			resp.Body = &streamResponseBody{ReadCloser: resp.Body, cancel: cancelStream}
+		}
+	}
 	if err != nil {
 		logger.LogError(c, "do request failed: "+err.Error())
 		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithHideErrMsg("upstream error: do request failed"))
@@ -655,8 +752,10 @@ func doRequestWithClient(c *gin.Context, req *http.Request, info *common.RelayIn
 	}
 	service.CaptureUpstreamMshCacheHeaders(c, info, resp)
 
-	_ = req.Body.Close()
-	_ = c.Request.Body.Close()
+	// Client.Do owns req.Body and may still be closing it asynchronously.
+	if c.Request.Body != nil {
+		_ = c.Request.Body.Close()
+	}
 	return resp, nil
 }
 

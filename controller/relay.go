@@ -314,7 +314,6 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	relayInfo.LastError = nil
 
 	opencodeAttempts := 0
-	commandGoPoolEmpty := false
 	commandGoAnyUpstreamAttempted := false
 	var commandGoPoolEmptyErr *types.NewAPIError
 	maxAttempts := common.RetryTimes + 1
@@ -505,7 +504,6 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				releaseOpencodeConcurrency(c, channel.Type, channel.Id)
 				concurrencyReserved = false
 			}
-			commandGoPoolEmpty = true
 			commandGoPoolEmptyErr = types.NewErrorWithStatusCode(errors.New(constant.CommandGoPoolEmptyMessage), types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 			relayInfo.LastError = commandGoPoolEmptyErr
 			newAPIError = commandGoPoolEmptyErr
@@ -523,7 +521,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				releaseOpencodeConcurrency(c, channel.Type, channel.Id)
 			}
 			if channelConcurrencyReserved {
-				releaseChannelCapacity(c, channel, channelCapacityReservedTokens, channelConcurrencySlotReserved)
+				releaseChannelCapacity(c, channel, relayInfo.ChannelTPMReservedTokens, channelConcurrencySlotReserved)
 			}
 			relayInfo.ChannelTPMReservedTokens = 0
 			newAPIError = billingErr
@@ -542,7 +540,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				releaseOpencodeConcurrency(c, channel.Type, channel.Id)
 			}
 			if channelConcurrencyReserved {
-				releaseChannelCapacity(c, channel, channelCapacityReservedTokens, channelConcurrencySlotReserved)
+				releaseChannelCapacity(c, channel, relayInfo.ChannelTPMReservedTokens, channelConcurrencySlotReserved)
 			}
 			relayInfo.ChannelTPMReservedTokens = 0
 			break
@@ -579,8 +577,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			concurrencyReserved = false
 		}
 		if channelConcurrencyReserved {
-			releaseChannelConcurrency(c, channel, channelConcurrencySlotReserved)
-			channelConcurrencyReserved = false
+			finishChannelAttemptCapacity(c, channel, relayInfo, channelConcurrencySlotReserved, newAPIError)
 		}
 		if newAPIError != nil && types.IsClientCanceledError(newAPIError) {
 			// 客户端已断开：不重试、不切兜底渠道、不记渠道失败；保留中断快照
@@ -718,9 +715,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 	}
 
-	if newAPIError != nil && commandGoPoolEmpty && !commandGoAnyUpstreamAttempted {
-		newAPIError = commandGoPoolEmptyErr
-	}
+	newAPIError = resolveCommandGoPoolError(newAPIError, commandGoPoolEmptyErr, commandGoAnyUpstreamAttempted)
 
 	useChannel := c.GetStringSlice("use_channel")
 
@@ -786,17 +781,12 @@ func releaseOpencodeConcurrency(c *gin.Context, channelType, channelID int) {
 	service.NotifyOpencodeQueue()
 }
 
-func releaseChannelConcurrency(c *gin.Context, channel *model.Channel, concurrencySlotReserved bool) {
-	if channel == nil {
-		return
+// A previous empty pool must not turn a later disconnect into a 503 response.
+func resolveCommandGoPoolError(last, poolEmpty *types.NewAPIError, upstreamAttempted bool) *types.NewAPIError {
+	if last == nil || types.IsClientCanceledError(last) || upstreamAttempted || poolEmpty == nil {
+		return last
 	}
-	if concurrencySlotReserved {
-		if err := model.ReleaseChannelConcurrency(channel); err != nil {
-			logger.LogError(c, fmt.Sprintf("failed to release channel concurrency for channel %d: %s", channel.Id, err.Error()))
-		}
-	}
-	// A freed slot (and any settled TPM budget) can unblock queued requests.
-	service.NotifyChannelLimitQueues()
+	return poolEmpty
 }
 
 func upstreamStatusCode(apiError *types.NewAPIError) int {

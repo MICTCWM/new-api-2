@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -111,14 +112,25 @@ func waitChannelCapacity(c *gin.Context, relayInfo *relaycommon.RelayInfo, chann
 	}
 }
 
+// An adapter's generic 499 can also mean it already produced output. Only a
+// confirmed cancellation before dispatch can return this attempt's input TPM.
+func finishChannelAttemptCapacity(c *gin.Context, channel *model.Channel, info *relaycommon.RelayInfo, concurrencySlotReserved bool, apiErr *types.NewAPIError) {
+	var rollbackTokens int64
+	if types.IsClientCanceledError(apiErr) && errors.Is(apiErr, relaychannel.ErrClientCanceledBeforeUpstream) {
+		rollbackTokens = info.ChannelTPMReservedTokens
+		info.ChannelTPMReservedTokens = 0
+	}
+	releaseChannelCapacity(c, channel, rollbackTokens, concurrencySlotReserved)
+}
+
 // releaseChannelCapacity returns a pre-upstream reservation and any held
 // concurrency slot, then wakes queued requests to retry.
-func releaseChannelCapacity(c *gin.Context, channel *model.Channel, tokens int, concurrencySlotReserved bool) {
+func releaseChannelCapacity(c *gin.Context, channel *model.Channel, tokens int64, concurrencySlotReserved bool) {
 	if channel == nil {
 		return
 	}
 	if tokens > 0 {
-		if err := model.RollbackChannelTPMTokens(channel, int64(tokens)); err != nil {
+		if err := model.RollbackChannelTPMTokens(channel, tokens); err != nil {
 			logger.LogError(c, fmt.Sprintf("failed to rollback channel TPM tokens for channel %d: %s", channel.Id, err.Error()))
 		}
 	}

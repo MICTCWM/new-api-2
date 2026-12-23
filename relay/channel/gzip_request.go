@@ -181,13 +181,7 @@ func isJSONAPIRequest(c *gin.Context) bool {
 // with the original JSON. Only errors before a successful upstream response are
 // eligible; once a 2xx body is handed back to the relay, retrying would risk
 // duplicate output and duplicate billing.
-func shouldRetryGzipRequest(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, requestErr error) bool {
-	if c != nil && c.Request != nil && c.Request.Context().Err() != nil {
-		return false
-	}
-	if info != nil && info.UpstreamContext != nil && info.UpstreamContext.Err() != nil {
-		return false
-	}
+func shouldRetryGzipRequest(resp *http.Response, requestErr error) bool {
 	if requestErr != nil {
 		return !errors.Is(requestErr, context.Canceled)
 	}
