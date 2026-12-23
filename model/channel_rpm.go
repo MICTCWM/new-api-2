@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -314,10 +315,13 @@ func GetChannelRPMLimit(channel *Channel) int {
 }
 
 func GetChannelConcurrencyLimit(channel *Channel) int {
-	if channel == nil || channel.Type == constant.ChannelTypeOpencode || channel.Type == constant.ChannelTypeCommand || channel.Type == constant.ChannelTypeCommandGo {
+	if channel == nil || isCodeProviderChannelType(channel.Type) {
 		return 0
 	}
-	settings := channel.GetOtherSettings()
+	return readChannelRoutingSettings(channel.OtherSettings).concurrencyLimit()
+}
+
+func (settings channelRoutingSettings) concurrencyLimit() int {
 	limit := settings.ChannelConcurrencyLimit
 	if limit == 0 {
 		limit = settings.ChannelRPMLimit
@@ -396,11 +400,12 @@ func GetChannelConcurrencyUsageSnapshot(channelID int, now int64) (*ChannelRPMUs
 	if snapshot.RPMLimit == 0 && snapshot.TPMLimit == 0 {
 		return snapshot, nil
 	}
-	usage, err := getOrCreateChannelRPMUsage(channelID, now)
-	if err != nil {
+	// A snapshot must not start the window before the first reservation.
+	usage := ChannelRPMUsage{WindowStart: now}
+	if err := DB.Where("channel_id = ?", channelID).Limit(1).Find(&usage).Error; err != nil {
 		return nil, err
 	}
-	resetChannelRPMWindow(usage, now)
+	resetChannelRPMWindow(&usage, now)
 	snapshot.RPMCount = usage.RequestCount
 	if snapshot.RPMCount < 0 {
 		snapshot.RPMCount = 0
@@ -426,7 +431,7 @@ func ChannelHasRPMCapacity(channel *Channel, now int64) (bool, error) {
 	return ChannelHasConcurrencyCapacity(channel, now)
 }
 
-func ChannelHasConcurrencyCapacity(channel *Channel, now int64) (bool, error) {
+func ChannelHasConcurrencyCapacity(channel *Channel, _ int64) (bool, error) {
 	limit := GetChannelConcurrencyLimit(channel)
 	if limit == 0 {
 		return true, nil
@@ -434,12 +439,28 @@ func ChannelHasConcurrencyCapacity(channel *Channel, now int64) (bool, error) {
 	if channel == nil || channel.Id <= 0 {
 		return false, errors.New("channel is missing")
 	}
-	usage, err := getOrCreateChannelRPMUsage(channel.Id, now)
+	counts, err := channelConcurrencyCounts([]int{channel.Id})
 	if err != nil {
 		return false, err
 	}
-	resetChannelRPMWindow(usage, now)
-	return maxChannelConcurrency(usage.ConcurrencyCount) < limit, nil
+	return len(counts) == 0 || maxChannelConcurrency(counts[0].ConcurrencyCount) < limit, nil
+}
+
+type channelConcurrencyCount struct {
+	ChannelID        int
+	ConcurrencyCount int
+}
+
+// Concurrency has no window. A missing row means zero in flight; only the
+// reservation path needs to create and lock the row.
+func channelConcurrencyCounts(channelIDs []int) ([]channelConcurrencyCount, error) {
+	if DB == nil {
+		return nil, errors.New("main database is not initialized")
+	}
+	var counts []channelConcurrencyCount
+	err := DB.Model(&ChannelRPMUsage{}).Select("channel_id", "concurrency_count").
+		Where("channel_id IN ?", channelIDs).Find(&counts).Error
+	return counts, err
 }
 
 func ReserveChannelConcurrency(channel *Channel, now int64) (bool, error) {
@@ -488,9 +509,9 @@ func ReserveChannelCapacity(channel *Channel, now int64, inputTokens int64) (all
 			usage.TokensUsed += inputTokens
 		}
 		allowed = true
-		return tx.Save(usage).Error
+		return usage.updateCounters(tx)
 	})
-	return allowed, reason, err
+	return allowed && err == nil, reason, err
 }
 
 // RollbackChannelTPMTokens returns unused token reservations to the window,
@@ -515,7 +536,7 @@ func RollbackChannelTPMTokens(channel *Channel, inputTokens int64) error {
 			if usage.TokensUsed < 0 {
 				usage.TokensUsed = 0
 			}
-			return tx.Save(usage).Error
+			return usage.updateCounters(tx)
 		}
 		return nil
 	})
@@ -560,14 +581,14 @@ func SettleChannelTPMUsage(channelID int, reservedTokens, totalTokens int64) err
 		// 没有 TPM 上限的渠道不参与限流：只回滚本请求的预留，不累计真实
 		// 用量，否则窗口会随流量无限增长且没有任何读取方。
 		if tpmLimit == 0 {
-			return tx.Save(usage).Error
+			return usage.updateCounters(tx)
 		}
 		if totalTokens > 0 && usage.TokensUsed > int64(^uint64(0)>>1)-totalTokens {
 			usage.TokensUsed = int64(^uint64(0) >> 1)
 		} else {
 			usage.TokensUsed += totalTokens
 		}
-		return tx.Save(usage).Error
+		return usage.updateCounters(tx)
 	})
 }
 
@@ -607,9 +628,9 @@ func ReserveChannelRPM(channel *Channel, now int64) (bool, int64, error) {
 		usage.RequestCount++
 		usage.ConcurrencyCount++
 		allowed = true
-		return tx.Save(usage).Error
+		return usage.updateCounters(tx)
 	})
-	return allowed, resetAt, err
+	return allowed && err == nil, resetAt, err
 }
 
 func ReleaseChannelRPM(channel *Channel, now int64) error {
@@ -637,30 +658,46 @@ func ReleaseChannelRPM(channel *Channel, now int64) error {
 		if !changed {
 			return nil
 		}
-		return tx.Save(usage).Error
+		return usage.updateCounters(tx)
 	})
 }
 
-func getOrCreateChannelRPMUsage(channelID int, now int64) (*ChannelRPMUsage, error) {
-	unlock := lockChannelRPMUsageWrites()
-	defer unlock()
-	var usage ChannelRPMUsage
-	err := DB.Where("channel_id = ?", channelID).First(&usage).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		usage = ChannelRPMUsage{ChannelID: channelID, WindowStart: now}
-		err = DB.Create(&usage).Error
+func getOrCreateChannelRPMUsageTx(tx *gorm.DB, channelID int, now int64) (*ChannelRPMUsage, error) {
+	// InnoDB can gap-lock a missing key. Probe without a lock there; PostgreSQL
+	// and serialized SQLite writers can use an existing row on the first read.
+	mysql := common.UsingMainDatabase(common.DatabaseTypeMySQL)
+	query := tx.Where("channel_id = ?", channelID)
+	if mysql {
+		query = query.Select("id")
+	} else {
+		query = lockForUpdate(query)
 	}
-	return &usage, err
+	var usage ChannelRPMUsage
+	result := query.Limit(1).Find(&usage)
+	if result.Error != nil {
+		return nil, result.Error
+	}
+	if result.RowsAffected == 0 {
+		err := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "channel_id"}},
+			DoNothing: true,
+		}).Create(&ChannelRPMUsage{ChannelID: channelID, WindowStart: now}).Error
+		if err != nil {
+			return nil, err
+		}
+	} else if !mysql {
+		return &usage, nil
+	}
+
+	// Read the winner's counters under lock, including on a MySQL snapshot miss.
+	var locked ChannelRPMUsage
+	err := lockForUpdate(tx).Where("channel_id = ?", channelID).Take(&locked).Error
+	return &locked, err
 }
 
-func getOrCreateChannelRPMUsageTx(tx *gorm.DB, channelID int, now int64) (*ChannelRPMUsage, error) {
-	var usage ChannelRPMUsage
-	err := lockForUpdate(tx).Where("channel_id = ?", channelID).First(&usage).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		usage = ChannelRPMUsage{ChannelID: channelID, WindowStart: now}
-		err = tx.Create(&usage).Error
-	}
-	return &usage, err
+func (usage *ChannelRPMUsage) updateCounters(tx *gorm.DB) error {
+	// Save falls back to an upsert when MySQL reports zero changed rows.
+	return tx.Model(usage).Select("window_start", "request_count", "concurrency_count", "tokens_used").Updates(usage).Error
 }
 
 func resetChannelRPMWindow(usage *ChannelRPMUsage, now int64) {

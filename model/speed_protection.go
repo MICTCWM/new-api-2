@@ -286,22 +286,25 @@ func IsSpeedProtectionChannelKicked(channel *Channel, group string) (bool, error
 	if channel == nil || DB == nil || strings.TrimSpace(group) == "" {
 		return false, nil
 	}
-	settings := channel.GetOtherSettings()
-	if !settings.SpeedProtectionEnabled || !containsString(settings.SpeedProtectionGroups, group) {
+	if !readChannelRoutingSettings(channel.OtherSettings).protectsGroup(channel.Group, group) {
 		return false, nil
 	}
-	if _, ok := channelGroups(channel)[group]; !ok {
-		return false, nil
-	}
-	var state SpeedProtectionState
-	err := DB.Where("channel_id = ? AND "+commonGroupCol+" = ?", channel.Id, group).First(&state).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return state.Kicked && !state.Active, nil
+	kicked, err := kickedSpeedProtectionIDs([]int{channel.Id}, group)
+	return len(kicked) > 0, err
+}
+
+func (settings channelRoutingSettings) protectsGroup(groups, group string) bool {
+	return settings.SpeedProtectionEnabled && containsString(settings.SpeedProtectionGroups, group) &&
+		(groups == group || containsString(strings.Split(groups, ","), group))
+}
+
+func kickedSpeedProtectionIDs(channelIDs []int, group string) ([]int, error) {
+	var kicked []int
+	err := DB.Model(&SpeedProtectionState{}).Where("channel_id IN ?", channelIDs).
+		Where(map[string]any{"group": group, "kicked": true}).
+		Where("active = ? OR active IS NULL", false).
+		Pluck("channel_id", &kicked).Error
+	return kicked, err
 }
 
 func containsString(values []string, target string) bool {

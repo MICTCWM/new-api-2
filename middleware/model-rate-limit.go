@@ -131,36 +131,31 @@ func redisRateLimitHandler(duration int64, totalMaxCount, successMaxCount int) g
 
 // 内存限流处理器
 func memoryRateLimitHandler(duration int64, totalMaxCount, successMaxCount int) gin.HandlerFunc {
-	inMemoryRateLimiter.Init(time.Duration(setting.ModelRequestRateLimitDurationMinutes) * time.Minute)
+	inMemoryRateLimiter.Init(common.RateLimitKeyExpirationDuration)
 
 	return func(c *gin.Context) {
 		userId := strconv.Itoa(c.GetInt("id"))
-		totalKey := ModelRequestRateLimitCountMark + userId
-		successKey := ModelRequestRateLimitSuccessCountMark + userId
-
-		// 1. 检查总请求数限制（当totalMaxCount为0时跳过）
-		if totalMaxCount > 0 && !inMemoryRateLimiter.Request(totalKey, totalMaxCount, duration) {
+		if totalMaxCount > 0 && !inMemoryRateLimiter.Request(ModelRequestRateLimitCountMark+userId, totalMaxCount, duration) {
 			c.Status(http.StatusTooManyRequests)
 			c.Abort()
 			return
 		}
+		if successMaxCount == 0 {
+			c.Next()
+			return
+		}
 
-		// 2. 检查成功请求数限制
-		// 使用一个临时key来检查限制，这样可以避免实际记录
-		checkKey := successKey + "_check"
-		if !inMemoryRateLimiter.Request(checkKey, successMaxCount, duration) {
+		slot, allowed := inMemoryRateLimiter.Reserve(ModelRequestRateLimitSuccessCountMark+userId, successMaxCount, duration)
+		if !allowed {
 			c.Status(http.StatusTooManyRequests)
 			c.Abort()
 			return
 		}
-
-		// 3. 处理请求
+		// 在途请求占用名额；下游失败或 panic 时只保留总请求计数。
+		success := false
+		defer func() { slot.Finish(success) }()
 		c.Next()
-
-		// 4. 如果请求成功，记录到实际的成功请求计数中
-		if c.Writer.Status() < 400 {
-			inMemoryRateLimiter.Request(successKey, successMaxCount, duration)
-		}
+		success = c.Writer.Status() < http.StatusBadRequest
 	}
 }
 

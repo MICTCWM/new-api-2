@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -138,7 +139,7 @@ func InitChannelCache() {
 	for _, channel := range channels {
 		newChannelId2channel[channel.Id] = channel
 		if channel.Type == constant.ChannelTypeAdvancedCustom {
-			if config := channel.GetOtherSettings().AdvancedCustom; config != nil {
+			if config := readAdvancedCustomConfig(channel.OtherSettings); config != nil {
 				newChannel2advancedCustomConfig[channel.Id] = config
 			}
 		}
@@ -243,62 +244,45 @@ func getRandomSatisfiedChannel(group string, model string, retry int, requestPat
 		return GetChannelWithAttempted(group, model, retry, requestPath, attempted)
 	}
 
-	channelSyncLock.RLock()
-	defer channelSyncLock.RUnlock()
-
-	// First, try to find channels with the exact model name.
-	channels := filterChannelsByRequestPathAndModel(group2model2channels[group][model], requestPath, model)
-	if excludeCodeProviders {
-		channels = filterChannelIDsByCodeProviderType(channels, true)
-	}
-	channels = filterChannelIDsByAttempted(channels, attempted)
-	channels = filterChannelIDsByFallback(channels, fallbackChannelIDSet)
-	channels, err := filterChannelIDsByRPMCapacity(channels, time.Now().Unix())
-	if err != nil {
-		return nil, err
-	}
-	channels, err = filterChannelIDsByKickedSpeedProtection(channels, group)
-	if err != nil {
-		return nil, err
-	}
-
-	// If no channels found, try to find channels with the normalized model name.
-	if len(channels) == 0 {
-		normalizedModel := ratio_setting.FormatMatchingModelName(model)
-		channels = filterChannelsByRequestPathAndModel(group2model2channels[group][normalizedModel], requestPath, model)
-		if excludeCodeProviders {
-			channels = filterChannelIDsByCodeProviderType(channels, true)
+	// Re-read the live index after I/O, including exact matches before a
+	// normalized fallback. Only new or reconfigured candidates need more I/O.
+	checks := make(channelRouteChecks)
+	for round := 0; ; round++ {
+		channelSyncLock.RLock()
+		channels, pending, err := checks.candidatesLocked(group2model2channels[group][model], model, requestPath, attempted, excludeCodeProviders)
+		if err == nil && len(channels) == 0 && len(pending) == 0 {
+			if normalized := ratio_setting.FormatMatchingModelName(model); normalized != model {
+				channels, pending, err = checks.candidatesLocked(group2model2channels[group][normalized], model, requestPath, attempted, excludeCodeProviders)
+			}
 		}
-		channels = filterChannelIDsByAttempted(channels, attempted)
-		channels = filterChannelIDsByFallback(channels, fallbackChannelIDSet)
-		channels, err = filterChannelIDsByRPMCapacity(channels, time.Now().Unix())
-		if err != nil {
+		if err != nil || (len(channels) == 0 && len(pending) == 0) {
+			channelSyncLock.RUnlock()
 			return nil, err
 		}
-		channels, err = filterChannelIDsByKickedSpeedProtection(channels, group)
-		if err != nil {
+		if len(pending) == 0 {
+			defer channelSyncLock.RUnlock()
+			return chooseCachedChannel(channels, retry, group, model)
+		}
+		channelSyncLock.RUnlock()
+
+		// Allow both lookup passes plus a refresh, but bound churn during edits.
+		if round >= 4 {
+			return nil, errors.New("channel cache changed repeatedly during selection")
+		}
+		if err := checks.loadAvailability(pending, group); err != nil {
 			return nil, err
 		}
 	}
+}
 
-	if len(channels) == 0 {
-		return nil, nil
-	}
-
+func chooseCachedChannel(channels []*Channel, retry int, group, model string) (*Channel, error) {
 	if len(channels) == 1 {
-		if channel, ok := channelsIDM[channels[0]]; ok {
-			return channel, nil
-		}
-		return nil, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channels[0])
+		return channels[0], nil
 	}
 
 	uniquePriorities := make(map[int]bool)
-	for _, channelId := range channels {
-		if channel, ok := channelsIDM[channelId]; ok {
-			uniquePriorities[int(channel.GetPriority())] = true
-		} else {
-			return nil, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channelId)
-		}
+	for _, channel := range channels {
+		uniquePriorities[int(channel.GetPriority())] = true
 	}
 	var sortedUniquePriorities []int
 	for priority := range uniquePriorities {
@@ -314,14 +298,10 @@ func getRandomSatisfiedChannel(group string, model string, retry int, requestPat
 	// get the priority for the given retry number
 	var sumWeight = 0
 	var targetChannels []*Channel
-	for _, channelId := range channels {
-		if channel, ok := channelsIDM[channelId]; ok {
-			if channel.GetPriority() == targetPriority {
-				sumWeight += channel.GetWeight()
-				targetChannels = append(targetChannels, channel)
-			}
-		} else {
-			return nil, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channelId)
+	for _, channel := range channels {
+		if channel.GetPriority() == targetPriority {
+			sumWeight += channel.GetWeight()
+			targetChannels = append(targetChannels, channel)
 		}
 	}
 
@@ -360,31 +340,26 @@ func getRandomSatisfiedChannel(group string, model string, retry int, requestPat
 	return nil, errors.New("channel not found")
 }
 
-func filterChannelIDsByCodeProviderType(channelIDs []int, excludeCodeProviders bool) []int {
-	if !excludeCodeProviders || len(channelIDs) == 0 {
-		return channelIDs
-	}
-	filtered := make([]int, 0, len(channelIDs))
-	for _, channelID := range channelIDs {
-		channel, ok := channelsIDM[channelID]
-		if !ok || (channel.Type != constant.ChannelTypeOpencode && channel.Type != constant.ChannelTypeCommand && channel.Type != constant.ChannelTypeCommandGo) {
-			filtered = append(filtered, channelID)
-		}
-	}
-	return filtered
+func isCodeProviderChannelType(channelType int) bool {
+	return channelType == constant.ChannelTypeOpencode || channelType == constant.ChannelTypeCommand || channelType == constant.ChannelTypeCommandGo
 }
 
-func filterChannelIDsByAttempted(channelIDs []int, attempted map[int]struct{}) []int {
-	if len(channelIDs) == 0 || len(attempted) == 0 {
-		return channelIDs
+// GetOtherSettings repairs malformed JSON by saving the channel. Routing is
+// read-only and only needs these fields, even for large Advanced Custom configs.
+type channelRoutingSettings struct {
+	ChannelConcurrencyLimit int      `json:"channel_concurrency_limit"`
+	ChannelRPMLimit         int      `json:"channel_rpm_limit"`
+	SpeedProtectionEnabled  bool     `json:"speed_protection_enabled"`
+	SpeedProtectionGroups   []string `json:"speed_protection_groups"`
+}
+
+func readChannelRoutingSettings(raw string) channelRoutingSettings {
+	if raw == "" || raw == "{}" {
+		return channelRoutingSettings{}
 	}
-	filtered := make([]int, 0, len(channelIDs))
-	for _, channelID := range channelIDs {
-		if _, ok := attempted[channelID]; !ok {
-			filtered = append(filtered, channelID)
-		}
-	}
-	return filtered
+	var settings channelRoutingSettings
+	_ = common.UnmarshalJsonStr(raw, &settings)
+	return settings
 }
 
 // filterChannelIDsByFallback removes fallback channels (channel IDs referenced
@@ -404,72 +379,118 @@ func filterChannelIDsByFallback(channelIDs []int, fallbackSet map[int]struct{}) 
 	return filtered
 }
 
-func filterChannelIDsByRPMCapacity(channelIDs []int, now int64) ([]int, error) {
-	if len(channelIDs) == 0 {
-		return channelIDs, nil
-	}
-	filtered := make([]int, 0, len(channelIDs))
-	for _, channelID := range channelIDs {
-		channel := channelsIDM[channelID]
+// source is an identity token for detecting cache replacements. Never read
+// through it outside channelSyncLock; loadAvailability uses only value copies.
+type channelRouteCheck struct {
+	source      *Channel
+	channelType int
+	groups      string
+	settings    string
+	limit       int
+	protected   bool
+	blocked     bool
+}
+
+type channelRouteChecks map[int]channelRouteCheck
+
+func (checks channelRouteChecks) candidatesLocked(ids []int, model, requestPath string, attempted map[int]struct{}, excludeCodeProviders bool) (ready []*Channel, pending []int, err error) {
+	for _, id := range filterChannelIDsByFallback(ids, fallbackChannelIDSet) {
+		if _, tried := attempted[id]; tried {
+			continue
+		}
+		channel := channelsIDM[id]
 		if channel == nil {
-			filtered = append(filtered, channelID)
+			return nil, nil, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", id)
+		}
+		// Multi-key status is also written under the polling lock. Its enabled
+		// membership is published here by CacheUpdateChannelStatus.
+		if !channel.ChannelInfo.IsMultiKey && channel.Status != common.ChannelStatusEnabled {
 			continue
 		}
-		available, err := ChannelHasRPMCapacity(channel, now)
-		if err != nil {
-			return nil, err
+		if excludeCodeProviders && isCodeProviderChannelType(channel.Type) {
+			continue
 		}
-		if available {
-			filtered = append(filtered, channelID)
+		if requestPath != "" && channel.Type == constant.ChannelTypeAdvancedCustom {
+			config := channel2advancedCustomConfig[id]
+			if config == nil || !config.SupportsPathForModel(requestPath, model) {
+				continue
+			}
 		}
+		if raw := channel.OtherSettings; raw != "" && raw != "{}" {
+			check := checks[id]
+			if check.source != channel || check.channelType != channel.Type || check.groups != channel.Group || check.settings != raw {
+				checks[id] = channelRouteCheck{source: channel, channelType: channel.Type, groups: channel.Group, settings: raw}
+				pending = append(pending, id)
+				continue
+			}
+			if check.blocked {
+				continue
+			}
+		}
+		ready = append(ready, channel)
 	}
-	return filtered, nil
+	return ready, pending, nil
 }
 
-func filterChannelIDsByKickedSpeedProtection(channelIDs []int, group string) ([]int, error) {
-	if len(channelIDs) == 0 || strings.TrimSpace(group) == "" || DB == nil {
-		return channelIDs, nil
+// Stay below SQLite's legacy 999 bind limit, including the group and flags.
+const channelRouteBatchSize = 500
+
+func (checks channelRouteChecks) loadAvailability(pending []int, group string) error {
+	var limited []int
+	checkSpeed := DB != nil && strings.TrimSpace(group) != ""
+	for _, id := range pending {
+		check := checks[id]
+		settings := readChannelRoutingSettings(check.settings)
+		if !isCodeProviderChannelType(check.channelType) {
+			check.limit = settings.concurrencyLimit()
+		}
+		if check.limit > 0 {
+			if id <= 0 {
+				return errors.New("channel is missing")
+			}
+			limited = append(limited, id)
+		}
+		check.protected = checkSpeed && settings.protectsGroup(check.groups, group)
+		checks[id] = check
 	}
-	filtered := make([]int, 0, len(channelIDs))
-	for _, channelID := range channelIDs {
-		channel := channelsIDM[channelID]
-		kicked, err := IsSpeedProtectionChannelKicked(channel, group)
+	for batch := range slices.Chunk(limited, channelRouteBatchSize) {
+		counts, err := channelConcurrencyCounts(batch)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if !kicked {
-			filtered = append(filtered, channelID)
+		for _, count := range counts {
+			check := checks[count.ChannelID]
+			check.blocked = maxChannelConcurrency(count.ConcurrencyCount) >= check.limit
+			checks[count.ChannelID] = check
 		}
 	}
-	return filtered, nil
+
+	protected := pending[:0]
+	for _, id := range pending {
+		if check := checks[id]; check.protected && !check.blocked {
+			protected = append(protected, id)
+		}
+	}
+	for batch := range slices.Chunk(protected, channelRouteBatchSize) {
+		kicked, err := kickedSpeedProtectionIDs(batch, group)
+		if err != nil {
+			return err
+		}
+		for _, id := range kicked {
+			check := checks[id]
+			check.blocked = true
+			checks[id] = check
+		}
+	}
+	return nil
 }
 
-// filterChannelsByRequestPathAndModel restricts candidates by request path and
-// model. Only Advanced Custom (type 58) channels are path-checked: they are kept
-// only when one of their configured routes matches requestPath and model. All
-// other channel types always pass. When requestPath is empty, filtering is skipped.
-// Caller must hold channelSyncLock (read lock). The cached slice is never mutated.
-func filterChannelsByRequestPathAndModel(channels []int, requestPath string, model string) []int {
-	if requestPath == "" || len(channels) == 0 {
-		return channels
+func readAdvancedCustomConfig(raw string) *dto.AdvancedCustomConfig {
+	var settings dto.ChannelOtherSettings
+	if raw != "" {
+		_ = common.UnmarshalJsonStr(raw, &settings)
 	}
-	filtered := make([]int, 0, len(channels))
-	for _, channelId := range channels {
-		channel, ok := channelsIDM[channelId]
-		if !ok {
-			// keep it so the downstream consistency error is raised as before
-			filtered = append(filtered, channelId)
-			continue
-		}
-		if channel.Type != constant.ChannelTypeAdvancedCustom {
-			filtered = append(filtered, channelId)
-			continue
-		}
-		if config := channel2advancedCustomConfig[channelId]; config != nil && config.SupportsPathForModel(requestPath, model) {
-			filtered = append(filtered, channelId)
-		}
-	}
-	return filtered
+	return settings.AdvancedCustom
 }
 
 func ChannelSupportsRequestPath(channel *Channel, requestPath string, model string) bool {
@@ -479,7 +500,7 @@ func ChannelSupportsRequestPath(channel *Channel, requestPath string, model stri
 	if channel.Type != constant.ChannelTypeAdvancedCustom || requestPath == "" {
 		return true
 	}
-	config := channel.GetOtherSettings().AdvancedCustom
+	config := readAdvancedCustomConfig(channel.OtherSettings)
 	return config != nil && config.SupportsPathForModel(requestPath, model)
 }
 
@@ -646,7 +667,7 @@ func CacheUpdateChannel(channel *Channel) {
 	}
 	delete(channel2advancedCustomConfig, channel.Id)
 	if channel.Type == constant.ChannelTypeAdvancedCustom {
-		if config := channel.GetOtherSettings().AdvancedCustom; config != nil {
+		if config := readAdvancedCustomConfig(channel.OtherSettings); config != nil {
 			channel2advancedCustomConfig[channel.Id] = config
 		}
 	}

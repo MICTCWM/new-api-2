@@ -1,13 +1,18 @@
 package model
 
 import (
+	"errors"
+	"sync"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
@@ -17,6 +22,9 @@ func useChannelRPMDB(t *testing.T) {
 	previousType := common.MainDatabaseType()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, sqlDB.Close()) })
 	require.NoError(t, db.AutoMigrate(&Channel{}, &ChannelRPMUsage{}))
 	DB = db
 	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
@@ -185,9 +193,158 @@ func newChannelWithCapacitySettings(t *testing.T, id int, channelType int, concu
 
 func getChannelTokensUsed(t *testing.T, channelID int) int64 {
 	t.Helper()
-	usage, err := getOrCreateChannelRPMUsage(channelID, common.GetTimestamp())
-	require.NoError(t, err)
+	var usage ChannelRPMUsage
+	require.NoError(t, DB.Where("channel_id = ?", channelID).Find(&usage).Error)
 	return usage.TokensUsed
+}
+
+func TestReserveChannelCapacityConcurrentFirstUse(t *testing.T) {
+	useChannelRPMDB(t)
+	channel := newChannelWithCapacitySettings(t, 208, constant.ChannelTypeOpenAI, 2, 100, 0, ChannelLimitModeReject)
+	now := common.GetTimestamp()
+	available, err := ChannelHasConcurrencyCapacity(channel, now-1)
+	require.NoError(t, err)
+	assert.True(t, available)
+	snapshot, err := GetChannelConcurrencyUsageSnapshot(channel.Id, now-1)
+	require.NoError(t, err)
+	assert.Zero(t, snapshot.ConcurrencyCount)
+	assert.Equal(t, now-1+ChannelRPMWindowSeconds, snapshot.TPMResetAt)
+	var rows []ChannelRPMUsage
+	require.NoError(t, DB.Find(&rows).Error)
+	require.Empty(t, rows)
+
+	type result struct {
+		allowed bool
+		reason  string
+		err     error
+	}
+	results := make([]result, 3)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Go(func() {
+			<-start
+			results[i].allowed, results[i].reason, results[i].err = ReserveChannelCapacity(channel, now, 40)
+		})
+	}
+	close(start)
+	wg.Wait()
+	assert.ElementsMatch(t, []result{{allowed: true}, {allowed: true}, {reason: "concurrency"}}, results)
+	require.NoError(t, DB.Find(&rows).Error)
+	require.Len(t, rows, 1)
+	assert.Equal(t, channel.Id, rows[0].ChannelID)
+	assert.Equal(t, now, rows[0].WindowStart)
+	assert.Equal(t, 2, rows[0].ConcurrencyCount)
+	assert.Equal(t, int64(80), rows[0].TokensUsed)
+}
+
+func TestReserveChannelCapacityPreservesCompetingReservation(t *testing.T) {
+	useChannelRPMDB(t)
+	channel := newChannelWithCapacitySettings(t, 209, constant.ChannelTypeOpenAI, 2, 100, 0, ChannelLimitModeReject)
+	now := common.GetTimestamp()
+	winner := ChannelRPMUsage{ChannelID: channel.Id, WindowStart: now - 1, RequestCount: 1, ConcurrencyCount: 1, TokensUsed: 60}
+	require.NoError(t, DB.Create(&winner).Error)
+
+	// Simulate another writer winning between the empty read and the insert.
+	miss := true
+	require.NoError(t, DB.Callback().Query().Before("gorm:query").Register("test:miss_usage_once", func(tx *gorm.DB) {
+		if miss {
+			miss = false
+			tx.Where("1 = 0")
+		}
+	}))
+	inserts := 0
+	require.NoError(t, DB.Callback().Create().Before("gorm:create").Register("test:count_usage_inserts", func(*gorm.DB) {
+		inserts++
+	}))
+	allowed, reason, err := ReserveChannelCapacity(channel, now, 41)
+	require.NoError(t, err)
+	assert.False(t, allowed)
+	assert.Equal(t, "tpm", reason)
+	assert.Equal(t, 1, inserts)
+
+	allowed, _, err = ReserveChannelCapacity(channel, now, 40)
+	require.NoError(t, err)
+	require.True(t, allowed)
+	require.NoError(t, RollbackChannelTPMTokens(channel, 40))
+	require.NoError(t, ReleaseChannelConcurrency(channel))
+
+	// MySQL can report zero changed rows for an exact settlement.
+	require.NoError(t, DB.Callback().Update().After("gorm:update").Register("test:unchanged_usage", func(tx *gorm.DB) {
+		tx.RowsAffected = 0
+	}))
+	require.NoError(t, SettleChannelTPMUsage(channel.Id, 60, 60))
+	var got ChannelRPMUsage
+	require.NoError(t, DB.Take(&got, "channel_id = ?", channel.Id).Error)
+	assert.Equal(t, winner, got)
+	assert.Equal(t, 1, inserts, "existing rows must not consume auto-increment IDs")
+}
+
+func TestReserveChannelCapacityRollsBackFirstInsertOnFailure(t *testing.T) {
+	useChannelRPMDB(t)
+	channel := newChannelWithRPMLimit(t, 210, constant.ChannelTypeOpenAI, 1)
+	failure := errors.New("reservation write failed")
+	require.NoError(t, DB.Callback().Update().After("gorm:update").Register("test:fail_reservation", func(tx *gorm.DB) {
+		tx.AddError(failure)
+	}))
+	allowed, _, err := ReserveChannelCapacity(channel, 1000, 0)
+	assert.ErrorIs(t, err, failure)
+	assert.False(t, allowed)
+	var rows []ChannelRPMUsage
+	require.NoError(t, DB.Find(&rows).Error)
+	assert.Empty(t, rows)
+}
+
+func TestChannelRPMUsageLockingSQL(t *testing.T) {
+	useChannelRPMDB(t)
+	// SQLite supplies only the transaction; both dialects generate SQL offline.
+	conn, err := DB.DB()
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		kind     common.DatabaseType
+		dialect  gorm.Dialector
+		conflict string
+	}{
+		{common.DatabaseTypeMySQL, mysql.New(mysql.Config{Conn: conn, SkipInitializeWithVersion: true}), "ON DUPLICATE KEY UPDATE `id`=`id`"},
+		{common.DatabaseTypePostgreSQL, postgres.New(postgres.Config{Conn: conn}), `ON CONFLICT ("channel_id") DO NOTHING`},
+	} {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			common.SetMainDatabaseType(tc.kind)
+			db, err := gorm.Open(tc.dialect, &gorm.Config{DryRun: true})
+			require.NoError(t, err)
+			var statements []string
+			exists := false
+			require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:usage_select", func(tx *gorm.DB) {
+				statements = append(statements, tx.Statement.SQL.String())
+				if exists {
+					tx.RowsAffected = 1
+				}
+			}))
+			require.NoError(t, db.Callback().Create().After("gorm:create").Register("test:usage_insert", func(tx *gorm.DB) {
+				statements = append(statements, tx.Statement.SQL.String())
+				exists = true
+			}))
+			load := func(tx *gorm.DB) error {
+				_, err := getOrCreateChannelRPMUsageTx(tx, 1, 1000)
+				return err
+			}
+			require.NoError(t, db.Transaction(load))
+			require.Len(t, statements, 3)
+			if tc.kind == common.DatabaseTypeMySQL {
+				assert.NotContains(t, statements[0], "FOR UPDATE", "missing-key probe must not gap-lock")
+			}
+			assert.Contains(t, statements[1], tc.conflict)
+			assert.Contains(t, statements[2], "FOR UPDATE")
+
+			statements = nil
+			require.NoError(t, db.Transaction(load))
+			require.NotEmpty(t, statements)
+			for _, sql := range statements {
+				assert.NotContains(t, sql, "INSERT")
+			}
+			assert.Contains(t, statements[len(statements)-1], "FOR UPDATE")
+		})
+	}
 }
 
 func TestReserveChannelCapacityRejectsWhenTPMExhausted(t *testing.T) {
