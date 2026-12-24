@@ -15,7 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestListModelsSupportsOpenAIAndGeminiAuthentication(t *testing.T) {
+func authenticatedRelayRouter(t *testing.T) *gin.Engine {
+	t.Helper()
 	setupRelayRouterTestDB(t)
 
 	user := model.User{
@@ -35,7 +36,37 @@ func TestListModelsSupportsOpenAIAndGeminiAuthentication(t *testing.T) {
 
 	engine := gin.New()
 	SetRelayRouter(engine)
+	return engine
+}
 
+func TestLongContextAdmissionAfterTokenAuth(t *testing.T) {
+	engine := authenticatedRelayRouter(t)
+	previous := common.GetPerformanceMonitorConfig()
+	common.SetPerformanceMonitorConfig(common.PerformanceMonitorConfig{Enabled: true, AdmissionEnabled: true})
+	t.Cleanup(func() { common.SetPerformanceMonitorConfig(previous) })
+	for _, path := range []string{"/v1/chat/completions", "/v1/completions", "/v1/responses", "/v1/responses/compact"} {
+		body := strings.NewReader("unread")
+		unauthenticated := httptest.NewRequest(http.MethodPost, path, body)
+		unauthenticated.Header.Set("Content-Type", gin.MIMEJSON)
+		unauthenticated.Header.Set("Content-Encoding", "gzip")
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, unauthenticated)
+		require.Equal(t, http.StatusUnauthorized, w.Code, path)
+		assert.Equal(t, len("unread"), body.Len())
+
+		authenticated := httptest.NewRequest(http.MethodPost, path, body)
+		authenticated.Header.Set("Content-Type", gin.MIMEJSON)
+		authenticated.Header.Set("Authorization", "Bearer modelstestkey")
+		authenticated.ContentLength = 1 << 62
+		w = httptest.NewRecorder()
+		engine.ServeHTTP(w, authenticated)
+		require.Equal(t, http.StatusRequestEntityTooLarge, w.Code, path)
+		assert.Equal(t, len("unread"), body.Len())
+	}
+}
+
+func TestListModelsSupportsOpenAIAndGeminiAuthentication(t *testing.T) {
+	engine := authenticatedRelayRouter(t)
 	tests := []struct {
 		name           string
 		path           string

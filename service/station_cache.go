@@ -426,16 +426,21 @@ func lookupAndUpdateStationCache(relayInfo *relaycommon.RelayInfo, messages []st
 	// 本次输入序列的哈希与累计 token。
 	hashes := make([]string, len(messages))
 	cumulative := make([]int, len(messages))
-	inputTotal := 0
 	for i, msg := range messages {
 		hashes[i] = stationCacheHash(msg)
-		inputTotal += CountTextToken(msg, modelName)
-		if inputTotal < 0 {
-			// 累计 token 来自用户可控输入，饱和钳到 0，防止回绕。
-			inputTotal = 0
-		}
-		cumulative[i] = inputTotal
 	}
+	inputTotal := relayInfo.LongContextCounter.CountForSettlement(func() int {
+		total := 0
+		for i, msg := range messages {
+			total += CountTextToken(msg, modelName)
+			if total < 0 {
+				// 累计 token 来自用户可控输入，饱和钳到 0，防止回绕。
+				total = 0
+			}
+			cumulative[i] = total
+		}
+		return total
+	})
 
 	cache := getStationCache()
 	key := stationCacheKey(relayInfo.UserId, modelName)

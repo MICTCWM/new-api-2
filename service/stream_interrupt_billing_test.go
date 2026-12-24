@@ -126,16 +126,21 @@ func TestCountStreamLocalPromptTokensRecordsLocalInput(t *testing.T) {
 
 	// 模拟关闭 CountToken 后入口估算为 0、只有快速 meta（无正文）的场景。
 	fastMeta := &types.TokenCountMeta{TokenType: types.TokenTypeTokenizer}
-	got := CountStreamLocalPromptTokens(c, req, fastMeta, info, false)
+	got, err := CountStreamLocalPromptTokens(c, req, fastMeta, info, false)
+	require.NoError(t, err)
 	require.Greater(t, got, 0)
 	require.Equal(t, got, info.GetEstimatePromptTokens())
 
 	// 已经记录过就直接复用，不重复计数。
-	require.Equal(t, got, CountStreamLocalPromptTokens(c, req, nil, info, false))
+	reused, err := CountStreamLocalPromptTokens(c, req, nil, info, false)
+	require.NoError(t, err)
+	require.Equal(t, got, reused)
 
 	// 非流式请求不记录。
 	nonStream := &relaycommon.RelayInfo{IsStream: false, RelayFormat: types.RelayFormatOpenAI}
-	require.Zero(t, CountStreamLocalPromptTokens(c, req, fastMeta, nonStream, false))
+	ignored, err := CountStreamLocalPromptTokens(c, req, fastMeta, nonStream, false)
+	require.NoError(t, err)
+	require.Zero(t, ignored)
 	require.Zero(t, nonStream.GetEstimatePromptTokens())
 }
 

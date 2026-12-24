@@ -1,9 +1,13 @@
 package controller
 
 import (
+	"context"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -12,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -123,6 +128,137 @@ func TestChatPromptCountsMediaRequiresSeparateCapacityEstimate(t *testing.T) {
 	assert.Equal(t, 2, req.calls)
 	assert.Equal(t, service.CountTextToken("user\nhello", req.Model)+6+2833, got)
 	assert.Equal(t, got, info.GetEstimatePromptTokens())
+}
+
+func TestLongContextCountCancellation(t *testing.T) {
+	for _, path := range []string{"prompt", "stream fallback", "responses fallback", "TPM"} {
+		t.Run(path, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, info, req := chatCountFixture(t, path != "TPM", "text")
+				if path == "responses fallback" {
+					info.RelayFormat = types.RelayFormatOpenAIResponses
+				}
+				constant.CountToken = path == "prompt"
+				counter := common.NewLongContextCounter(1, time.Second)
+				c.Set(common.KeyLongContextCounter, counter)
+				release, err := counter.Acquire(t.Context())
+				require.NoError(t, err)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", nil)
+				counts := requestTokenCounts{request: req}
+				meta := fastTokenCountMetaForPricing(req.GeneralOpenAIRequest)
+				if constant.CountToken {
+					meta = req.GetTokenCountMeta()
+				}
+				done := make(chan error, 1)
+				go func() {
+					_, countErr := counts.estimatePrompt(c, info, meta, constant.CountToken)
+					if countErr == nil && path == "TPM" {
+						_, countErr = counts.estimateCapacity(c, info)
+					}
+					done <- countErr
+				}()
+				synctest.Wait()
+				assert.Empty(t, done)
+				cancel()
+				err = <-done
+				require.ErrorIs(t, err, context.Canceled)
+				assert.True(t, types.IsClientCanceledError(promptCountError(c, err)))
+				assert.Zero(t, info.GetEstimatePromptTokens())
+				release()
+				c.Request = c.Request.WithContext(t.Context())
+				tokens, err := counts.estimateCapacity(c, info)
+				require.NoError(t, err)
+				assert.Positive(t, tokens)
+			})
+		})
+	}
+}
+
+func TestLongContextCountRelayResponse(t *testing.T) {
+	sanitize := operation_setting.GetFingerprintSanitizeSetting()
+	previous := *sanitize
+	oldCount := constant.CountToken
+	t.Cleanup(func() { *sanitize, constant.CountToken = previous, oldCount })
+	constant.CountToken = true
+	sanitize.Enabled = true
+	for _, scenario := range []string{"cancel", "timeout", "sanitized timeout"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				sanitize.ErrorBody = scenario == "sanitized timeout"
+				counter := common.NewLongContextCounter(1, time.Second)
+				release, err := counter.Acquire(t.Context())
+				require.NoError(t, err)
+				defer release()
+				router := gin.New()
+				router.POST("/v1/chat/completions", func(c *gin.Context) {
+					defer common.CleanupBodyStorage(c)
+					c.Set(common.KeyLongContextCounter, counter)
+					c.Set(relayFinalErrorLogWrittenKey, true)
+					common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-4o-mini")
+					Relay(c, types.RelayFormatOpenAI)
+				})
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if scenario == "cancel" {
+					cancel()
+				}
+				body := `{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hello"}]}`
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+				req.Header.Set("Content-Type", gin.MIMEJSON)
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, req)
+				if scenario == "cancel" {
+					assert.Equal(t, 499, w.Code)
+					assert.Empty(t, w.Body.String())
+					return
+				}
+				require.Equal(t, http.StatusServiceUnavailable, w.Code)
+				assert.Equal(t, "1", w.Header().Get("Retry-After"))
+				var result struct {
+					Error types.ClientError `json:"error"`
+				}
+				require.NoError(t, common.Unmarshal(w.Body.Bytes(), &result))
+				assert.Equal(t, "long_context_timeout", result.Error.Code)
+				if sanitize.ErrorBody {
+					assert.True(t, result.Error.Retryable)
+					assert.Equal(t, types.ClientErrorOriginGateway, result.Error.Origin)
+				}
+			})
+		})
+	}
+}
+
+func TestLongContextCountTimeoutAndRecovery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, info, req := chatCountFixture(t, true, "text")
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		counter := common.NewLongContextCounter(1, time.Second)
+		c.Set(common.KeyLongContextCounter, counter)
+		release, err := counter.Acquire(t.Context())
+		require.NoError(t, err)
+		counts := requestTokenCounts{request: req}
+		meta := fastTokenCountMetaForPricing(req.GeneralOpenAIRequest)
+		_, err = counts.estimatePrompt(c, info, meta, false)
+		require.ErrorIs(t, err, common.ErrLongContextTimeout)
+		apiErr := promptCountError(c, err)
+		assert.Equal(t, http.StatusServiceUnavailable, apiErr.StatusCode)
+		assert.Equal(t, "1", c.Writer.Header().Get("Retry-After"))
+		assert.Equal(t, http.StatusServiceUnavailable, service.BuildClientError(c, apiErr).HTTPStatus)
+		release()
+		precharge, err := counts.estimatePrompt(c, info, meta, false)
+		require.NoError(t, err)
+		assert.Zero(t, precharge)
+		require.Positive(t, info.GetEstimatePromptTokens())
+		// 成功后计数槽已归还；等价的 TPM 检查可在槽被其他请求占用时直接复用。
+		release, err = counter.Acquire(t.Context())
+		require.NoError(t, err)
+		defer release()
+		tokens, err := counts.estimateCapacity(c, info)
+		require.NoError(t, err)
+		assert.Equal(t, info.GetEstimatePromptTokens(), tokens)
+	})
 }
 
 func BenchmarkChatPromptCounts720K(b *testing.B) {

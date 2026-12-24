@@ -1,6 +1,8 @@
 package service
 
 import (
+	"context"
+	"errors"
 	"fmt"
 
 	"github.com/QuantumNous/new-api/common"
@@ -19,12 +21,12 @@ import (
 // 必须来自平台本地 tokenizer 对用户输入的计数。全局关闭 CountToken 时
 // EstimateRequestToken 返回 0，这里会基于完整请求 meta 补算一次并写回 RelayInfo，
 // 供流中断估算与缺 usage 的本地兜底全额按输入价计费。
-func CountStreamLocalPromptTokens(c *gin.Context, request dto.Request, meta *types.TokenCountMeta, relayInfo *relaycommon.RelayInfo, metaIsFull bool) int {
+func CountStreamLocalPromptTokens(c *gin.Context, request dto.Request, meta *types.TokenCountMeta, relayInfo *relaycommon.RelayInfo, metaIsFull bool) (int, error) {
 	if relayInfo == nil || !relayInfo.IsStream {
-		return 0
+		return 0, nil
 	}
 	if existing := relayInfo.GetEstimatePromptTokens(); existing > 0 {
-		return existing
+		return existing, nil
 	}
 	if !metaIsFull || meta == nil || meta.CombineText == "" {
 		if request != nil {
@@ -32,19 +34,23 @@ func CountStreamLocalPromptTokens(c *gin.Context, request dto.Request, meta *typ
 		}
 	}
 	if meta == nil {
-		return 0
+		return 0, nil
 	}
 	counted, err := EstimateChannelCapacityTokens(c, meta, relayInfo)
 	if err != nil {
+		// 保留原有媒体估算失败的兜底；计数准入失败必须在上游调用前终止。
+		if errors.Is(err, common.ErrLongContextTimeout) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return 0, err
+		}
 		if c != nil {
 			logger.LogWarn(c, fmt.Sprintf("failed to count local prompt tokens for stream: %s", err.Error()))
 		}
-		return 0
+		return 0, nil
 	}
 	if counted > 0 {
 		relayInfo.SetEstimatePromptTokens(counted)
 	}
-	return counted
+	return counted, nil
 }
 
 // CaptureStreamInterruptForBilling 记录本次 attempt 的流中断快照。

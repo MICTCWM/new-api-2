@@ -45,6 +45,10 @@ func Distribute() func(c *gin.Context) {
 		channelId, ok := common.GetContextKey(c, constant.ContextKeyTokenSpecificChannelId)
 		modelRequest, shouldSelectChannel, err := getModelRequest(c)
 		if err != nil {
+			if _, limited := c.Get(longContextKey); limited && isLongContextReadError(err) {
+				abortLongContext(c, err)
+				return
+			}
 			abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
 			return
 		}
@@ -326,6 +330,9 @@ func getModelFromRequest(c *gin.Context) (*ModelRequest, error) {
 	if strings.HasPrefix(c.Request.Header.Get("Content-Type"), "application/json") {
 		modelRequest, err := getModelFromJSONBody(c)
 		if err != nil {
+			if _, limited := c.Get(longContextKey); limited && isLongContextReadError(err) {
+				return nil, err
+			}
 			return nil, errors.New(i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
 		}
 		return modelRequest, nil
@@ -341,6 +348,9 @@ func getModelFromRequest(c *gin.Context) (*ModelRequest, error) {
 
 func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 	storage, err := common.GetBodyStorage(c)
+	if reservation, ok := c.Get(longContextKey); ok {
+		err = reservation.(*longContextReservation).onBodyRead(c, storage, err)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -120,6 +121,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	imageCommitted := false
 	var terminalEventType string
 	var terminalEventData string
+	var terminalHasUsage, mshApplied bool
 
 	scannerErr := helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 
@@ -154,29 +156,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 					usage.ClaudeCacheCreation5mTokens = streamResponse.Response.Usage.ClaudeCacheCreation5mTokens
 					usage.ClaudeCacheCreation1hTokens = streamResponse.Response.Usage.ClaudeCacheCreation1hTokens
 					// 上游 Msh 分档头优先于 completed 事件里的聚合创建量。
-					mshApplied := service.ApplyUpstreamMshCacheUsage(info, usage)
-					if service.ValidUsage(usage) {
-						plan := service.PlanSimulatedCacheCreation(info,
-							usage.PromptTokens,
-							usage.PromptTokensDetails.CachedTokens,
-							usage.PromptTokensDetails.CacheCreationTokensTotal(),
-							usage.ClaudeCacheCreation5mTokens,
-							usage.ClaudeCacheCreation1hTokens)
-						if plan != nil {
-							service.ApplyPlanToResponsesUsage(plan, usage)
-							if rewritten, rewriteErr := relaycommon.ReplaceResponsesEventUsageRawJSON(data, usage); rewriteErr == nil {
-								data = rewritten
-							} else {
-								logger.LogError(c, "rewrite responses stream usage failed: "+rewriteErr.Error())
-							}
-						} else if mshApplied {
-							if rewritten, rewriteErr := relaycommon.ReplaceResponsesEventUsageRawJSON(data, usage); rewriteErr == nil {
-								data = rewritten
-							} else {
-								logger.LogError(c, "rewrite responses stream usage failed: "+rewriteErr.Error())
-							}
-						}
-					}
+					mshApplied = service.ApplyUpstreamMshCacheUsage(info, usage)
 				}
 				if !imageCommitted {
 					if relaycommon.IsNonBillableResponsesStatus(streamResponse.Response.Status) {
@@ -227,8 +207,8 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			// response succeeded before the empty-stream check runs.
 			terminalEventType = streamResponse.Type
 			terminalEventData = data
+			terminalHasUsage = streamResponse.Response != nil && streamResponse.Response.Usage != nil
 		} else {
-			// 在 completed usage 改写之后再发送，确保客户端收到模拟缓存字段。
 			sendResponsesStreamData(c, streamResponse, data)
 		}
 		output.Update(info.RequestId, responseTextBuilder.String(), info.UpstreamModelName, 0)
@@ -243,6 +223,27 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	}
 
 	if terminalEventType != "" {
+		if service.ValidUsage(usage) {
+			// 结算计数可能排队，避免 scanner 的旧写期限在等待期间重置 HTTP/2 流。
+			_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Time{})
+			plan := service.PlanSimulatedCacheCreation(info,
+				usage.PromptTokens,
+				usage.PromptTokensDetails.CachedTokens,
+				usage.PromptTokensDetails.CacheCreationTokensTotal(),
+				usage.ClaudeCacheCreation5mTokens,
+				usage.ClaudeCacheCreation1hTokens)
+			if plan != nil {
+				service.ApplyPlanToResponsesUsage(plan, usage)
+			}
+			if terminalHasUsage && (plan != nil || mshApplied) {
+				if rewritten, rewriteErr := relaycommon.ReplaceResponsesEventUsageRawJSON(terminalEventData, usage); rewriteErr == nil {
+					terminalEventData = rewritten
+				} else {
+					logger.LogError(c, "rewrite responses stream usage failed: "+rewriteErr.Error())
+				}
+			}
+		}
+		helper.ExtendWriteDeadline(c)
 		sendResponsesStreamData(c, dto.ResponsesStreamResponse{Type: terminalEventType}, terminalEventData)
 	}
 

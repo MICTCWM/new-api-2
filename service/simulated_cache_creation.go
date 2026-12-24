@@ -457,7 +457,9 @@ func lookupAndUpdateSimulatedCache(relayInfo *relaycommon.RelayInfo, text, ttlCl
 	if suffix == "" {
 		segments = matched
 	} else {
-		suffixTokens := CountTextToken(suffix, modelName)
+		suffixTokens := relayInfo.LongContextCounter.CountForSettlement(func() int {
+			return CountTextToken(suffix, modelName)
+		})
 		newTokens := hitTokens + suffixTokens
 		if newTokens < hitTokens { // 饱和钳零，防止回绕
 			newTokens = hitTokens
@@ -484,7 +486,9 @@ func lookupAndUpdateSimulatedCache(relayInfo *relaycommon.RelayInfo, text, ttlCl
 
 	// 有界策略：单键超过 32 段，整条丢弃，下一请求重新建链（不做无界增长）。
 	if len(segments) > simulatedCacheCreationMaxSegments {
-		fullTokens := CountTextToken(text, modelName)
+		fullTokens := relayInfo.LongContextCounter.CountForSettlement(func() int {
+			return CountTextToken(text, modelName)
+		})
 		segments = []SimulatedCacheSegment{{
 			Chars:     len(text),
 			Tokens:    fullTokens,

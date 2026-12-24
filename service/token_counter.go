@@ -190,6 +190,31 @@ func EstimateChannelCapacityTokens(c *gin.Context, meta *types.TokenCountMeta, i
 	return estimateRequestToken(c, meta, info)
 }
 
+// 计数槽只包住文本计数，文件下载、媒体解析及后续中继均不占用。
+func countPromptText(c *gin.Context, meta *types.TokenCountMeta, model string) (int, error) {
+	if meta.CombineText == "" {
+		return 0, nil
+	}
+	pool, limited := common.GetContextKeyType[*common.LongContextCounter](c, common.KeyLongContextCounter)
+	if limited {
+		release, err := pool.Acquire(c.Request.Context())
+		if err != nil {
+			return 0, err
+		}
+		defer release()
+	}
+	var tokens int
+	if meta.TokenType == types.TokenTypeTextNumber {
+		tokens = utf8.RuneCountInString(meta.CombineText)
+	} else {
+		tokens = CountTextToken(meta.CombineText, model)
+	}
+	if limited && c.Request.Context().Err() != nil {
+		return 0, c.Request.Context().Err()
+	}
+	return tokens, nil
+}
+
 func estimateRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relaycommon.RelayInfo) (int, error) {
 	if meta == nil {
 		return 0, errors.New("token count meta is nil")
@@ -229,12 +254,9 @@ func estimateRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *rela
 	}
 
 	model := common.GetContextKeyString(c, constant.ContextKeyOriginalModel)
-	tkm := 0
-
-	if meta.TokenType == types.TokenTypeTextNumber {
-		tkm += utf8.RuneCountInString(meta.CombineText)
-	} else {
-		tkm += CountTextToken(meta.CombineText, model)
+	tkm, err := countPromptText(c, meta, model)
+	if err != nil {
+		return 0, err
 	}
 
 	if info.RelayFormat == types.RelayFormatOpenAI {

@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -22,6 +23,10 @@ import (
 // The middleware must run after token authentication so the gate can apply the
 // per-user slot cap; see router.SetRelayRouter.
 func SystemPerformanceCheck() gin.HandlerFunc {
+	return systemPerformanceCheck(instanceLongContextGate())
+}
+
+func systemPerformanceCheck(gate *longContextGate) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		config := common.GetPerformanceMonitorConfig()
 		if !config.Enabled {
@@ -42,6 +47,22 @@ func SystemPerformanceCheck() gin.HandlerFunc {
 			writeSystemOverload(c, types.NewErrorWithStatusCode(
 				fmt.Errorf("system disk overloaded (current: %.1f%%, threshold: %d%%)", status.DiskUsage, config.DiskThreshold),
 				"system_disk_overloaded", http.StatusServiceUnavailable))
+			return
+		}
+
+		if gate != nil && config.AdmissionEnabled && c.Request.Body != nil && isOpenAIContextJSON(c) {
+			r := &longContextReservation{gate: gate, body: c.Request.Body}
+			defer r.release(c)
+			if err := r.admit(c); err != nil {
+				if err == context.Canceled {
+					err = r.readError(c.Request.Context(), err)
+				}
+				r.release(c)
+				abortLongContext(c, err)
+				return
+			}
+			c.Set(longContextKey, r)
+			c.Next()
 			return
 		}
 

@@ -7,9 +7,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -290,6 +292,74 @@ func TestOaiResponsesStreamHandlerInjectsSimulatedCacheUsage(t *testing.T) {
 	assert.Equal(t, 100, usage.InputTokensDetails.CacheWriteTokens)
 	assert.Contains(t, w.Body.String(), `"cached_tokens":100`)
 	assert.Contains(t, w.Body.String(), `"cache_write_tokens":100`)
+}
+
+type responsesCacheDeadlineWriter struct {
+	gin.ResponseWriter
+	info              *relaycommon.RelayInfo
+	plannedInScanner  bool
+	clearedBeforePlan bool
+	deadlineOffset    int
+}
+
+func (w *responsesCacheDeadlineWriter) SetWriteDeadline(deadline time.Time) error {
+	if w.info.SimulatedCachePlan == nil {
+		w.clearedBeforePlan = deadline.IsZero()
+		return nil
+	}
+	if deadline.IsZero() {
+		return nil
+	}
+	mu := w.info.FastFirstToken.WriteMutex()
+	if !mu.TryLock() {
+		w.plannedInScanner = true
+		return nil
+	}
+	mu.Unlock()
+	w.deadlineOffset = w.Size()
+	return nil
+}
+
+func TestOaiResponsesStreamHandlerSettlesCacheAfterScanner(t *testing.T) {
+	withStreamingTimeout(t)
+	const channelID = 94027
+	oldMemoryCache := common.MemoryCacheEnabled
+	common.MemoryCacheEnabled = true
+	model.CacheUpdateChannel(&model.Channel{Id: channelID, OtherSettings: `{"simulated_cache_creation_enabled":true}`})
+	t.Cleanup(func() {
+		model.CacheUpdateChannel(&model.Channel{Id: channelID})
+		common.MemoryCacheEnabled = oldMemoryCache
+	})
+
+	// 后续 done 回调仍持有 scanner 写锁，此时 completed 不应已推进缓存。
+	delta := `{"type":"response.output_text.delta","delta":"ok"}`
+	completed := `{"type":"response.completed","response":{"usage":{"input_tokens":3000,"output_tokens":5,"input_tokens_details":{"cached_tokens":100}}}}`
+	done := `{"type":"response.done","response":{"id":"resp_final","usage":null}}`
+	body := "data: " + delta + "\n\ndata: " + completed + "\n\ndata: " + done + "\n\ndata: [DONE]\n\n"
+	c, recorder, resp, info := newOpenAIPlanTestContext(t, body, true, types.RelayFormatOpenAIResponses)
+	info.ChannelId = channelID
+	info.OriginModelName = "kimi-k3"
+	info.ChannelOtherSettings.SimulatedCacheCreationEnabled = true
+	info.Request = &dto.OpenAIResponsesRequest{Input: []byte(`"test prompt"`)}
+	info.LongContextCounter = common.NewLongContextCounter(1, time.Second)
+	info.FastFirstToken = relaycommon.NewFastFirstTokenState("", time.Now().Add(time.Hour))
+	defer info.FastFirstToken.WaitEmitters()
+	defer info.FastFirstToken.StopEmitter()
+	w := &responsesCacheDeadlineWriter{ResponseWriter: c.Writer, info: info}
+	c.Writer = w
+
+	usage, apiErr := OaiResponsesStreamHandler(c, info, resp)
+	require.Nil(t, apiErr)
+	require.NotNil(t, info.SimulatedCachePlan)
+	require.NotNil(t, usage)
+	require.NotNil(t, usage.InputTokensDetails)
+	assert.False(t, w.plannedInScanner)
+	assert.True(t, w.clearedBeforePlan, "结算等待前应清除 scanner 留下的写期限")
+	assert.Equal(t, 3005, usage.TotalTokens)
+	assert.Equal(t, 100, usage.InputTokensDetails.CachedTokens)
+	assert.Equal(t, info.SimulatedCachePlan.CreationTotal(), usage.PromptTokensDetails.CacheWriteTokens)
+	assert.Equal(t, []string{delta, done}, openaiPlanDataFrames(recorder.Body.String()))
+	assert.Equal(t, strings.Index(recorder.Body.String(), "event: response.done"), w.deadlineOffset)
 }
 
 func runResponsesImageBillingStream(t *testing.T, events ...string) *relaycommon.RelayInfo {

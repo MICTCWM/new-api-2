@@ -241,7 +241,8 @@ type RelayInfo struct {
 
 	// SimulatedCachePlan 缓存创建规划，首个拿到上游 usage 的出站时刻一次性计算，
 	// 响应改写与结算计费都从这份 plan 读数；json:"-" 确保不参与任何序列化。
-	SimulatedCachePlan *SimulatedCachePlan `json:"-"`
+	SimulatedCachePlan *SimulatedCachePlan        `json:"-"`
+	LongContextCounter *common.LongContextCounter `json:"-"`
 
 	// MshCacheWriteHeadersPresent 表示本次上游响应带有 Msh-Usage-Cache-Write-Tokens-*
 	// 分档头。MshCacheWrite5mTokens / 1h 为解析后的上游真实值；这些值只在
@@ -606,6 +607,7 @@ func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {
 		},
 	}
 
+	info.LongContextCounter, _ = common.GetContextKeyType[*common.LongContextCounter](c, common.KeyLongContextCounter)
 	if info.RelayMode == relayconstant.RelayModeUnknown {
 		info.RelayMode = c.GetInt("relay_mode")
 	}

@@ -127,7 +127,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	defer func() {
 		if newAPIError != nil {
 			if types.IsClientCanceledError(newAPIError) {
-				// 客户端已断开：不写响应，也不落错误日志；中断计费由下方独立 defer 结算。
+				// 保留已提交的流状态；未写响应的取消不能被外层按默认 200 计为成功。
+				if !c.Writer.Written() {
+					c.Status(499)
+				}
 				logger.LogInfo(c, fmt.Sprintf("relay stream canceled by client: %s", common.LocalLogPreview(newAPIError.Error())))
 				return
 			}
@@ -250,7 +253,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	counts := requestTokenCounts{request: request}
 	tokens, err := counts.estimatePrompt(c, relayInfo, meta, needCountToken)
 	if err != nil {
-		newAPIError = types.NewError(err, types.ErrorCodeCountTokenFailed)
+		newAPIError = promptCountError(c, err)
 		return
 	}
 	// 连接日志：请求一进入就登记并发数与输入 token，结束时只关闭连接、不删除记录。
@@ -404,7 +407,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			if model.GetChannelTPMLimit(channel) > 0 && !constant.CountToken {
 				capacityTokens, err = counts.estimateCapacity(c, relayInfo)
 				if err != nil {
-					newAPIError = types.NewError(err, types.ErrorCodeCountTokenFailed)
+					newAPIError = promptCountError(c, err)
 					break
 				}
 			}
@@ -433,7 +436,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				if model.GetChannelTPMLimit(channel) == 0 && !constant.CountToken {
 					capacityTokens, err = counts.estimateCapacity(c, relayInfo)
 					if err != nil {
-						newAPIError = types.NewError(err, types.ErrorCodeCountTokenFailed)
+						newAPIError = promptCountError(c, err)
 						break
 					}
 				}
@@ -785,6 +788,22 @@ func upstreamStatusCode(apiError *types.NewAPIError) int {
 	return apiError.StatusCode
 }
 
+func promptCountError(c *gin.Context, err error) *types.NewAPIError {
+	switch {
+	case errors.Is(err, common.ErrLongContextTimeout):
+		c.Header("Retry-After", "1")
+		apiErr := types.NewErrorWithStatusCode(common.ErrLongContextTimeout, "long_context_timeout", http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+		// 只公开本地固定的超时信息，避免分类为上游超时或通用 server_error。
+		apiErr.PublicError = service.BuildClientErrorForClient(c, apiErr.StatusCode, string(apiErr.GetErrorCode()), apiErr.Error())
+		apiErr.PublicError.Code = string(apiErr.GetErrorCode())
+		return apiErr
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return types.NewErrorWithStatusCode(err, types.ErrorCodeClientCanceled, 499, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+	default:
+		return types.NewError(err, types.ErrorCodeCountTokenFailed)
+	}
+}
+
 // 只在同一个 Relay 调用内复用。纯文本 Chat 计数后不再持有拼接的 CombineText；
 // 媒体等其它请求仍复用原有的容量检查 meta，按每次尝试的条件估算。
 type requestTokenCounts struct {
@@ -818,14 +837,17 @@ func (r *requestTokenCounts) estimatePrompt(c *gin.Context, info *relaycommon.Re
 	// 断流补算写入 RelayInfo，预扣和连接登记仍使用 EstimateRequestToken 的结果。
 	model := chatCountModel(c, info)
 	if countToken || model == "" {
-		service.CountStreamLocalPromptTokens(c, r.request, meta, info, countToken)
-		return tokens, nil
+		_, err = service.CountStreamLocalPromptTokens(c, r.request, meta, info, countToken)
+		return tokens, err
 	}
 	// 敏感词检查已构造的纯文本可直接使用；媒体需要独立的文件元数据。
 	if meta == nil || meta.CombineText == "" || len(meta.Files) > 0 {
 		meta = r.request.GetTokenCountMeta()
 	}
-	counted := service.CountStreamLocalPromptTokens(c, nil, meta, info, true)
+	counted, err := service.CountStreamLocalPromptTokens(c, nil, meta, info, true)
+	if err != nil {
+		return 0, err
+	}
 	if counted > 0 && len(meta.Files) == 0 {
 		r.model, r.textTokens = model, counted
 	}
