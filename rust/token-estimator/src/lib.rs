@@ -1,5 +1,6 @@
 use std::{slice, str};
 
+mod bpe;
 mod chat_delta;
 mod stream_visibility;
 

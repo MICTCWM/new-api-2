@@ -33,7 +33,7 @@ build-web:
 
 build-all-web: build-web
 
-# Optional native token estimator and stream visibility scanner: Cargo (Rust 1.85+), Go and a C toolchain.
+# Optional native BPE counter, token estimator and stream scanner: Cargo (Rust 1.85+), Go and a C toolchain.
 # The full binary also needs Bun.
 # Publish only the explicit host build at the path cgo shares with plain cargo build --release.
 rust-token:

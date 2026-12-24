@@ -58,6 +58,9 @@ func getTokenNum(tokenEncoder tokenizer.Codec, text string) int {
 	if text == "" {
 		return 0
 	}
+	if n, ok := countNativeBPE(tokenEncoder, text); ok {
+		return n
+	}
 	tkm, _ := tokenEncoder.Count(text)
 	return tkm
 }
