@@ -2,7 +2,31 @@ use std::{slice, str};
 
 mod bpe;
 mod chat_delta;
+mod request_route;
 mod stream_visibility;
+
+/// Returns the stream flag (0 or 1) and half-open model and group byte ranges
+/// (empty: 0, 0), or -1 without writing on fallback.
+///
+/// # Safety
+/// `data` must point to `len` immutable bytes in one allocation. `spans` must
+/// point to four aligned, exclusively writable `usize`s. Neither is retained.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn newapi_request_route(
+    data: *const u8,
+    len: usize,
+    spans: *mut usize,
+) -> i32 {
+    if data.is_null() || len == 0 || len > isize::MAX as usize || spans.is_null() {
+        return -1;
+    }
+    let body = unsafe { slice::from_raw_parts(data, len) };
+    let Some((stream, ranges)) = request_route::parse(body) else {
+        return -1;
+    };
+    unsafe { spans.cast::<[usize; 4]>().write(ranges) };
+    i32::from(stream)
+}
 
 /// Returns the visibility bits and writes half-open byte ranges for content
 /// and reasoning (empty: 0, 0), or returns -1 without writing on fallback.

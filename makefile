@@ -33,7 +33,7 @@ build-web:
 
 build-all-web: build-web
 
-# Optional native BPE counter, token estimator and stream scanner: Cargo (Rust 1.85+), Go and a C toolchain.
+# Optional native BPE counter, token estimator and JSON scanners: Cargo (Rust 1.85+), Go and a C toolchain.
 # The full binary also needs Bun.
 # Publish only the explicit host build at the path cgo shares with plain cargo build --release.
 rust-token:
@@ -48,7 +48,7 @@ rust-token:
 
 test-rust: rust-token
 	$(RUST_TOKEN_NATIVE); cargo test --locked --target "$$host" --target-dir target
-	$(RUST_TOKEN_GO) test -tags rusttoken ./common ./service ./relay/helper ./relay/channel/openai ./relay/channel/claude ./relay/channel/gemini
+	$(RUST_TOKEN_GO) test -tags rusttoken ./common ./service ./middleware ./relay/helper ./relay/channel/openai ./relay/channel/claude ./relay/channel/gemini
 
 build-rust: rust-token build-web
 	$(RUST_TOKEN_GO) build -tags rusttoken -ldflags "-s -w -X 'github.com/QuantumNous/new-api/common.Version=$$(cat VERSION)'" -o new-api .

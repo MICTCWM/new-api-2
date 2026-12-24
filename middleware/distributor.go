@@ -28,6 +28,8 @@ import (
 type ModelRequest struct {
 	Model string `json:"model"`
 	Group string `json:"group,omitempty"`
+
+	jsonStream *bool // nil unless this route successfully parsed the JSON body
 }
 
 func applyModelSplitRoutingIfNeeded(c *gin.Context, originalModel string, shouldSelectChannel, tokenSpecifiesChannel bool) (*model.ModelSplitReservation, error) {
@@ -46,7 +48,7 @@ func Distribute() func(c *gin.Context) {
 			abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
 			return
 		}
-		common.SetContextKey(c, constant.ContextKeyIsStream, requestUsesStream(c))
+		common.SetContextKey(c, constant.ContextKeyIsStream, requestUsesStream(c, modelRequest.jsonStream))
 		if ok {
 			id, err := strconv.Atoi(channelId.(string))
 			if err != nil {
@@ -346,18 +348,20 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !gjson.ValidBytes(requestBody) {
-		return nil, errors.New("invalid JSON request body")
-	}
-
-	values := gjson.GetManyBytes(requestBody, "model", "group")
-	model, err := getJSONStringValue(values[0], "model")
-	if err != nil {
-		return nil, err
-	}
-	group, err := getJSONStringValue(values[1], "group")
-	if err != nil {
-		return nil, err
+	model, group, stream, ok := tryNativeRequestRoute(requestBody)
+	if !ok {
+		if !gjson.ValidBytes(requestBody) {
+			return nil, errors.New("invalid JSON request body")
+		}
+		model, err = getJSONStringValue(gjson.GetBytes(requestBody, "model"), "model")
+		if err != nil {
+			return nil, err
+		}
+		group, err = getJSONStringValue(gjson.GetBytes(requestBody, "group"), "group")
+		if err != nil {
+			return nil, err
+		}
+		stream = gjson.GetBytes(requestBody, "stream").Bool()
 	}
 
 	if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
@@ -366,8 +370,9 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 	c.Request.Body = io.NopCloser(storage)
 
 	return &ModelRequest{
-		Model: model,
-		Group: group,
+		Model:      model,
+		Group:      group,
+		jsonStream: &stream,
 	}, nil
 }
 
@@ -381,12 +386,15 @@ func getJSONStringValue(result gjson.Result, field string) (string, error) {
 	return result.String(), nil
 }
 
-func requestUsesStream(c *gin.Context) bool {
+func requestUsesStream(c *gin.Context, jsonStream *bool) bool {
 	if c == nil || c.Request == nil {
 		return false
 	}
 	if strings.Contains(c.Request.URL.Path, "streamGenerateContent") {
 		return true
+	}
+	if jsonStream != nil {
+		return *jsonStream
 	}
 	storage, err := common.GetBodyStorage(c)
 	if err != nil {
@@ -401,6 +409,21 @@ func requestUsesStream(c *gin.Context) bool {
 
 func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 	var modelRequest ModelRequest
+	// Playground and audio routes can ask for the body twice. Reuse only a
+	// successful JSON read within this routing decision, never across requests.
+	var jsonBody *ModelRequest
+	readBody := func() (*ModelRequest, error) {
+		if jsonBody != nil {
+			return jsonBody, nil
+		}
+		req, err := getModelFromRequest(c)
+		if err == nil && req.jsonStream != nil {
+			jsonBody = req
+			modelRequest.jsonStream = req.jsonStream
+		}
+		return req, err
+	}
+
 	shouldSelectChannel := true
 	var err error
 	if strings.Contains(c.Request.URL.Path, "/mj/") {
@@ -455,7 +478,7 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 		relayMode := relayconstant.RelayModeUnknown
 		if c.Request.Method == http.MethodPost {
 			relayMode = relayconstant.RelayModeVideoSubmit
-			req, err := getModelFromRequest(c)
+			req, err := readBody()
 			if err != nil {
 				return nil, false, err
 			}
@@ -471,7 +494,7 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 	} else if strings.Contains(c.Request.URL.Path, "/v1/video/generations") {
 		relayMode := relayconstant.RelayModeUnknown
 		if c.Request.Method == http.MethodPost {
-			req, err := getModelFromRequest(c)
+			req, err := readBody()
 			if err != nil {
 				return nil, false, err
 			}
@@ -494,7 +517,7 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 		}
 		c.Set("relay_mode", relayMode)
 	} else if !strings.HasPrefix(c.Request.URL.Path, "/v1/audio/transcriptions") && !strings.Contains(c.Request.Header.Get("Content-Type"), "multipart/form-data") {
-		req, err := getModelFromRequest(c)
+		req, err := readBody()
 		if err != nil {
 			return nil, false, err
 		}
@@ -520,7 +543,7 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 		//modelRequest.Model = common.GetStringIfEmpty(c.PostForm("model"), "gpt-image-1")
 		contentType := c.ContentType()
 		if slices.Contains([]string{gin.MIMEPOSTForm, gin.MIMEMultipartPOSTForm}, contentType) {
-			req, err := getModelFromRequest(c)
+			req, err := readBody()
 			if err == nil && req.Model != "" {
 				modelRequest.Model = req.Model
 			}
@@ -533,14 +556,14 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 			modelRequest.Model = common.GetStringIfEmpty(modelRequest.Model, "tts-1")
 		} else if strings.HasPrefix(c.Request.URL.Path, "/v1/audio/translations") {
 			// 先尝试从请求读取
-			if req, err := getModelFromRequest(c); err == nil && req.Model != "" {
+			if req, err := readBody(); err == nil && req.Model != "" {
 				modelRequest.Model = req.Model
 			}
 			modelRequest.Model = common.GetStringIfEmpty(modelRequest.Model, "whisper-1")
 			relayMode = relayconstant.RelayModeAudioTranslation
 		} else if strings.HasPrefix(c.Request.URL.Path, "/v1/audio/transcriptions") {
 			// 先尝试从请求读取
-			if req, err := getModelFromRequest(c); err == nil && req.Model != "" {
+			if req, err := readBody(); err == nil && req.Model != "" {
 				modelRequest.Model = req.Model
 			}
 			modelRequest.Model = common.GetStringIfEmpty(modelRequest.Model, "whisper-1")
@@ -550,7 +573,7 @@ func getModelRequest(c *gin.Context) (*ModelRequest, bool, error) {
 	}
 	if strings.HasPrefix(c.Request.URL.Path, "/pg/chat/completions") {
 		// playground chat completions
-		req, err := getModelFromRequest(c)
+		req, err := readBody()
 		if err != nil {
 			return nil, false, err
 		}
