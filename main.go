@@ -2,11 +2,10 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"embed"
-	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -69,13 +68,10 @@ func main() {
 
 	kitutil.Debug.Store(common.DebugEnabled)
 
-	defer func() {
-		model.CloseLogBatch()
-		err := model.CloseDB()
-		if err != nil {
-			common.FatalLog("failed to close database: " + err.Error())
-		}
-	}()
+	if common.BatchUpdateEnabled {
+		common.SysLog("batch update enabled with interval " + strconv.Itoa(common.BatchUpdateInterval) + "s")
+		model.InitBatchUpdater()
+	}
 
 	if common.RedisEnabled {
 		// for compatibility with old versions
@@ -170,12 +166,6 @@ func main() {
 		common.SysLog("quota outbox enabled")
 	}
 
-	if os.Getenv("BATCH_UPDATE_ENABLED") == "true" {
-		common.BatchUpdateEnabled = true
-		common.SysLog("batch update enabled with interval " + strconv.Itoa(common.BatchUpdateInterval) + "s")
-		model.InitBatchUpdater()
-	}
-
 	if os.Getenv("ENABLE_PPROF") == "true" {
 		gopool.Go(func() {
 			log.Println(http.ListenAndServe("0.0.0.0:8005", nil))
@@ -223,53 +213,34 @@ func main() {
 		port = strconv.Itoa(*common.Port)
 	}
 
-	srv := &http.Server{
-		Addr:    ":" + port,
-		Handler: server,
-	}
-
-	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			common.FatalLog("failed to start HTTP server: " + err.Error())
-		}
-	}()
-
-	time.Sleep(100 * time.Millisecond)
-
-	common.LogStartupSuccess(startTime, port)
-
+	srv := service.NewHTTPServer(":"+port, server)
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	sig := <-quit
-	common.SysLog(fmt.Sprintf("received signal: %v, shutting down...", sig))
+	defer signal.Stop(quit)
+	listener, serveErr := net.Listen("tcp", srv.Addr)
+	if serveErr == nil {
+		stopped := make(chan error, 1)
+		go func() { stopped <- srv.Serve(listener) }()
+		common.LogStartupSuccess(startTime, port)
+		select {
+		case sig := <-quit:
+			common.SysLog(fmt.Sprintf("received signal: %v, shutting down...", sig))
+		case serveErr = <-stopped:
+		}
+	}
+	if serveErr != nil {
+		common.SysError("HTTP server failed: " + serveErr.Error())
+	}
 
-	// Stop background workers (for example Command Go import refreshes) before
-	// the database is closed.
 	common.TriggerProcessShutdown()
-
-	// Drain in-flight HTTP handlers before joining background workers. Import
-	// and refresh goroutines are only registered from a request handler, so
-	// waiting for srv.Shutdown first closes the window where a handler registers
-	// a new refresh after the wait group already observed zero.
-	// SSE streams may run for minutes; give them time to finish before forced exit
-	shutdownTimeout := time.Duration(common.GetEnvOrDefault("SHUTDOWN_TIMEOUT_SECONDS", 120)) * time.Second
-	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	defer cancel()
-	if err := srv.Shutdown(ctx); err != nil {
-		common.SysError(fmt.Sprintf("server forced to shutdown: %v", err))
+	httpGrace := time.Duration(common.GetEnvOrDefault("SHUTDOWN_TIMEOUT_SECONDS", 120)) * time.Second
+	if err := srv.ShutdownAndDrain(httpGrace); err != nil {
+		common.FatalLog("server shutdown incomplete; reconcile refunds, quota and logs manually: " + err.Error())
+		return
 	}
-
-	// Join import-triggered background refreshes and dispatched system task
-	// handlers before the deferred CloseDB so neither can write to a closed
-	// database during shutdown.
-	service.WaitCommandGoImportRefreshes()
-	const systemTaskShutdownTimeout = 30 * time.Second
-	if !service.WaitSystemTaskHandlers(systemTaskShutdownTimeout) {
-		common.SysError(fmt.Sprintf("system task handlers did not finish within %s", systemTaskShutdownTimeout))
-	}
-	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
-	if common.DataExportEnabled {
-		model.SaveQuotaDataCache()
+	if serveErr != nil {
+		common.FatalLog("HTTP server exited with error: " + serveErr.Error())
+		return
 	}
 	common.SysLog("server exited")
 }
@@ -329,6 +300,7 @@ func InitResources() error {
 
 	// 加载环境变量
 	common.InitEnv()
+	common.BatchUpdateEnabled = os.Getenv("BATCH_UPDATE_ENABLED") == "true"
 
 	logger.SetupLogger()
 

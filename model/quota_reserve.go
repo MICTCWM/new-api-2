@@ -107,8 +107,7 @@ func cacheApplyTokenQuotaDelta(id int, key string, delta int64) (cacheQuotaResul
 // 直写模式下要求行存在（用户已删除时报错，交由调用方补偿缓存）。
 func persistUserQuotaDelta(id int, delta int) error {
 	if common.BatchUpdateEnabled {
-		addNewRecord(BatchUpdateTypeUserQuota, id, delta)
-		return nil
+		return enqueueQuota(batchUser, id, quotaDelta{quota: delta})
 	}
 	result := DB.Model(&User{}).Where("id = ?", id).Update("quota", gorm.Expr("quota + ?", delta))
 	if result.Error != nil {
@@ -122,16 +121,9 @@ func persistUserQuotaDelta(id int, delta int) error {
 
 func persistTokenQuotaDelta(id int, delta int) error {
 	if common.BatchUpdateEnabled {
-		addNewRecord(BatchUpdateTypeTokenQuota, id, delta)
-		return nil
+		return enqueueQuota(batchToken, id, quotaDelta{quota: delta})
 	}
-	result := DB.Model(&Token{}).Where("id = ?", id).Updates(
-		map[string]interface{}{
-			"remain_quota":  gorm.Expr("remain_quota + ?", delta),
-			"used_quota":    gorm.Expr("used_quota - ?", delta),
-			"accessed_time": common.GetTimestamp(),
-		},
-	)
+	result := updateTokenQuota(DB, id, delta)
 	if result.Error != nil {
 		return result.Error
 	}

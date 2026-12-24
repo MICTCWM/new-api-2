@@ -56,20 +56,11 @@ func getTokenFromDB(t *testing.T, id int) Token {
 
 func resetBatchUpdateTestState(t *testing.T) {
 	t.Helper()
-	oldBatchEnabled := common.BatchUpdateEnabled
-	common.BatchUpdateEnabled = false
-	for i := 0; i < BatchUpdateTypeCount; i++ {
-		batchUpdateLocks[i].Lock()
-		batchUpdateStores[i] = make(map[int]int)
-		batchUpdateLocks[i].Unlock()
-	}
+	oldBatchEnabled, oldUpdater := common.BatchUpdateEnabled, quotaUpdates
+	common.BatchUpdateEnabled, quotaUpdates = false, &batchUpdater{}
 	t.Cleanup(func() {
-		common.BatchUpdateEnabled = oldBatchEnabled
-		for i := 0; i < BatchUpdateTypeCount; i++ {
-			batchUpdateLocks[i].Lock()
-			batchUpdateStores[i] = make(map[int]int)
-			batchUpdateLocks[i].Unlock()
-		}
+		CloseBatchUpdater()
+		common.BatchUpdateEnabled, quotaUpdates = oldBatchEnabled, oldUpdater
 	})
 }
 
@@ -130,7 +121,7 @@ func TestRedisBatchReserveNeverFallsBackToStaleDatabaseBalance(t *testing.T) {
 	assert.False(t, reserved)
 	assert.Equal(t, 9, getTokenFromDB(t, token.Id).RemainQuota)
 
-	batchUpdate()
+	require.NoError(t, batchUpdate())
 	assert.Equal(t, 2, getUserQuotaFromDB(t, user.Id))
 	reloadedToken := getTokenFromDB(t, token.Id)
 	assert.Equal(t, 2, reloadedToken.RemainQuota)

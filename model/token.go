@@ -374,64 +374,47 @@ func DeleteTokenById(id int, userId int) (err error) {
 	return token.Delete()
 }
 
-func IncreaseTokenQuota(tokenId int, key string, quota int) (err error) {
+func IncreaseTokenQuota(tokenId int, key string, quota int) error {
 	if quota < 0 {
 		return errors.New("quota 不能为负数！")
 	}
-	if common.RedisEnabled {
-		gopool.Go(func() {
-			// 守卫式增量：哈希不存在时跳过，由下次读取从数据库水合，
-			// 绝不创建只有配额字段的残缺哈希。
-			if _, err := cacheApplyTokenQuotaDelta(tokenId, key, int64(quota)); err != nil {
-				common.SysLog("failed to increase token quota: " + err.Error())
-			}
-		})
-	}
-	if common.BatchUpdateEnabled {
-		addNewRecord(BatchUpdateTypeTokenQuota, tokenId, quota)
-		return nil
-	}
-	return increaseTokenQuota(tokenId, quota)
+	return applyTokenQuotaDelta(tokenId, key, quota)
 }
 
-func increaseTokenQuota(id int, quota int) (err error) {
-	err = DB.Model(&Token{}).Where("id = ?", id).Updates(
-		map[string]interface{}{
-			"remain_quota":  gorm.Expr("remain_quota + ?", quota),
-			"used_quota":    gorm.Expr("used_quota - ?", quota),
-			"accessed_time": common.GetTimestamp(),
-		},
-	).Error
-	return err
-}
-
-func DecreaseTokenQuota(id int, key string, quota int) (err error) {
+func DecreaseTokenQuota(id int, key string, quota int) error {
 	if quota < 0 {
 		return errors.New("quota 不能为负数！")
 	}
+	return applyTokenQuotaDelta(id, key, -quota)
+}
+
+func applyTokenQuotaDelta(id int, key string, delta int) error {
+	batch := common.BatchUpdateEnabled
+	if batch {
+		if err := enqueueQuota(batchToken, id, quotaDelta{quota: delta}); err != nil {
+			return err
+		}
+	}
 	if common.RedisEnabled {
 		gopool.Go(func() {
-			if _, err := cacheApplyTokenQuotaDelta(id, key, int64(-quota)); err != nil {
-				common.SysLog("failed to decrease token quota: " + err.Error())
+			// 守卫式增量：哈希不存在时跳过，由下次读取从数据库水合。
+			if _, err := cacheApplyTokenQuotaDelta(id, key, int64(delta)); err != nil {
+				common.SysLog("failed to update token quota: " + err.Error())
 			}
 		})
 	}
-	if common.BatchUpdateEnabled {
-		addNewRecord(BatchUpdateTypeTokenQuota, id, -quota)
+	if batch {
 		return nil
 	}
-	return decreaseTokenQuota(id, quota)
+	return updateTokenQuota(DB, id, delta).Error
 }
 
-func decreaseTokenQuota(id int, quota int) (err error) {
-	err = DB.Model(&Token{}).Where("id = ?", id).Updates(
-		map[string]interface{}{
-			"remain_quota":  gorm.Expr("remain_quota - ?", quota),
-			"used_quota":    gorm.Expr("used_quota + ?", quota),
-			"accessed_time": common.GetTimestamp(),
-		},
-	).Error
-	return err
+func updateTokenQuota(tx *gorm.DB, id int, delta int) *gorm.DB {
+	return tx.Model(&Token{}).Where("id = ?", id).Updates(map[string]any{
+		"remain_quota":  gorm.Expr("remain_quota + ?", delta),
+		"used_quota":    gorm.Expr("used_quota - ?", delta),
+		"accessed_time": common.GetTimestamp(),
+	})
 }
 
 // CountUserTokens returns total number of tokens for the given user, used for pagination
