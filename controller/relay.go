@@ -247,20 +247,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 	}
 
-	tokens, err := service.EstimateRequestToken(c, meta, relayInfo)
+	counts := requestTokenCounts{request: request}
+	tokens, err := counts.estimatePrompt(c, relayInfo, meta, needCountToken)
 	if err != nil {
 		newAPIError = types.NewError(err, types.ErrorCodeCountTokenFailed)
 		return
 	}
-
-	relayInfo.SetEstimatePromptTokens(tokens)
-	// 客户端中断流时上游不会返回 usage（也就没有输入 token），流中断计费必须使用
-	// 本地 tokenizer 对用户输入的计数。即使全局关闭 CountToken 导致上面返回 0，
-	// 流式请求也要在入口本地算一次并记录到 RelayInfo；不影响本次预扣费的 tokens 口径。
-	if relayInfo.IsStream && tokens <= 0 {
-		service.CountStreamLocalPromptTokens(c, request, meta, relayInfo, needCountToken)
-	}
-	var channelCapacityMeta *types.TokenCountMeta
 	// 连接日志：请求一进入就登记并发数与输入 token，结束时只关闭连接、不删除记录。
 	service.RegisterConnection(relayInfo, c.GetString("username"), tokens)
 	defer service.FinishConnection(relayInfo.RequestId)
@@ -410,10 +402,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			retryParam.AttemptedChannelIDs[channel.Id] = struct{}{}
 			capacityTokens := tokens
 			if model.GetChannelTPMLimit(channel) > 0 && !constant.CountToken {
-				if channelCapacityMeta == nil {
-					channelCapacityMeta = request.GetTokenCountMeta()
-				}
-				capacityTokens, err = service.EstimateChannelCapacityTokens(c, channelCapacityMeta, relayInfo)
+				capacityTokens, err = counts.estimateCapacity(c, relayInfo)
 				if err != nil {
 					newAPIError = types.NewError(err, types.ErrorCodeCountTokenFailed)
 					break
@@ -442,10 +431,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			}
 			if !allowed && queueMode {
 				if model.GetChannelTPMLimit(channel) == 0 && !constant.CountToken {
-					if channelCapacityMeta == nil {
-						channelCapacityMeta = request.GetTokenCountMeta()
-					}
-					capacityTokens, err = service.EstimateChannelCapacityTokens(c, channelCapacityMeta, relayInfo)
+					capacityTokens, err = counts.estimateCapacity(c, relayInfo)
 					if err != nil {
 						newAPIError = types.NewError(err, types.ErrorCodeCountTokenFailed)
 						break
@@ -797,6 +783,72 @@ func upstreamStatusCode(apiError *types.NewAPIError) int {
 		return apiError.SourceStatusCode
 	}
 	return apiError.StatusCode
+}
+
+// 只在同一个 Relay 调用内复用。纯文本 Chat 计数后不再持有拼接的 CombineText；
+// 媒体等其它请求仍复用原有的容量检查 meta，按每次尝试的条件估算。
+type requestTokenCounts struct {
+	request      dto.Request
+	capacityMeta *types.TokenCountMeta
+	model        string
+	textTokens   int
+}
+
+func chatCountModel(c *gin.Context, info *relaycommon.RelayInfo) string {
+	if info.RelayFormat != types.RelayFormatOpenAI || info.RelayMode != relayconstant.RelayModeChatCompletions {
+		return ""
+	}
+	// EstimateChannelCapacityTokens 取上下文里的原始模型，而不是映射后的上游模型。
+	if common.GetContextKeyString(c, constant.ContextKeyOriginalModel) != info.OriginModelName {
+		return ""
+	}
+	return info.OriginModelName
+}
+
+func (r *requestTokenCounts) estimatePrompt(c *gin.Context, info *relaycommon.RelayInfo, meta *types.TokenCountMeta, countToken bool) (int, error) {
+	tokens, err := service.EstimateRequestToken(c, meta, info)
+	if err != nil {
+		return 0, err
+	}
+	info.SetEstimatePromptTokens(tokens)
+	if !info.IsStream || tokens > 0 {
+		return tokens, nil
+	}
+
+	// 断流补算写入 RelayInfo，预扣和连接登记仍使用 EstimateRequestToken 的结果。
+	model := chatCountModel(c, info)
+	if countToken || model == "" {
+		service.CountStreamLocalPromptTokens(c, r.request, meta, info, countToken)
+		return tokens, nil
+	}
+	// 敏感词检查已构造的纯文本可直接使用；媒体需要独立的文件元数据。
+	if meta == nil || meta.CombineText == "" || len(meta.Files) > 0 {
+		meta = r.request.GetTokenCountMeta()
+	}
+	counted := service.CountStreamLocalPromptTokens(c, nil, meta, info, true)
+	if counted > 0 && len(meta.Files) == 0 {
+		r.model, r.textTokens = model, counted
+	}
+	return tokens, nil
+}
+
+func (r *requestTokenCounts) estimateCapacity(c *gin.Context, info *relaycommon.RelayInfo) (int, error) {
+	model := chatCountModel(c, info)
+	if model != "" && model == r.model {
+		common.SetContextKey(c, constant.ContextKeyPromptTokens, r.textTokens)
+		return r.textTokens, nil
+	}
+	if r.capacityMeta == nil {
+		r.capacityMeta = r.request.GetTokenCountMeta()
+	}
+	tokens, err := service.EstimateChannelCapacityTokens(c, r.capacityMeta, info)
+	if err == nil && tokens > 0 && len(r.capacityMeta.Files) == 0 &&
+		info.RelayFormat == types.RelayFormatOpenAI && info.RelayMode == relayconstant.RelayModeChatCompletions {
+		// 即使上下文模型不匹配（model 为空，无法命中），也不保留拼接的正文。
+		r.model, r.textTokens = model, tokens
+		r.capacityMeta = nil
+	}
+	return tokens, err
 }
 
 func fastTokenCountMetaForPricing(request dto.Request) *types.TokenCountMeta {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -156,6 +157,11 @@ func newDiskStorage(data []byte, cachePath string) (*diskStorage, error) {
 	}, nil
 }
 
+// 多读一个字节区分刚好达到上限和超限，避免 MaxInt64 + 1 回绕。
+func limitBodyReader(reader io.Reader, maxBytes int64) io.Reader {
+	return io.LimitReader(reader, min(maxBytes, math.MaxInt64-1)+1)
+}
+
 func newDiskStorageFromReader(reader io.Reader, maxBytes int64, cachePath string) (*diskStorage, error) {
 	// 使用统一的缓存目录管理
 	filePath, file, err := CreateDiskCacheFile(DiskCacheTypeBody)
@@ -164,7 +170,7 @@ func newDiskStorageFromReader(reader io.Reader, maxBytes int64, cachePath string
 	}
 
 	// 从 reader 读取并写入文件
-	written, err := io.Copy(file, io.LimitReader(reader, maxBytes+1))
+	written, err := io.Copy(file, limitBodyReader(reader, maxBytes))
 	if err != nil {
 		file.Close()
 		os.Remove(filePath)
@@ -325,8 +331,21 @@ func CreateBodyStorageFromReader(reader io.Reader, contentLength int64, maxBytes
 		return storage, nil
 	}
 
-	// 使用内存读取
-	data, err := io.ReadAll(io.LimitReader(reader, maxBytes+1))
+	// Content-Length 可能虚报或是解压前的长度，只给中等请求预分配，仍读到 EOF 或上限。
+	limited := limitBodyReader(reader, maxBytes)
+	var data []byte
+	var err error
+	if contentLength >= 4<<10 && contentLength <= 1<<20 && contentLength <= maxBytes {
+		// 留出 ReadFrom 探测 EOF 的空间，避免刚好读满时再扩容。
+		buf := bytes.NewBuffer(make([]byte, 0, contentLength+bytes.MinRead))
+		_, err = buf.ReadFrom(limited)
+		data = buf.Bytes()
+		if err == nil && int64(len(data)) < contentLength/2 {
+			data = bytes.Clone(data)
+		}
+	} else {
+		data, err = io.ReadAll(limited)
+	}
 	if err != nil {
 		return nil, err
 	}

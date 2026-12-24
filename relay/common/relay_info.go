@@ -274,6 +274,11 @@ type StreamInterruptSnapshot struct {
 }
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
+	info.InitChannelMetaForRequest(c, info.Request)
+}
+
+// InitChannelMetaForRequest 将渠道重试时的模型重置应用到本次尝试的副本。
+func (info *RelayInfo) InitChannelMetaForRequest(c *gin.Context, request dto.Request) {
 	channelType := common.GetContextKeyInt(c, constant.ContextKeyChannelType)
 	paramOverride := common.GetContextKeyStringMap(c, constant.ContextKeyChannelParamOverride)
 	headerOverride := common.GetContextKeyStringMap(c, constant.ContextKeyChannelHeaderOverride)
@@ -325,13 +330,11 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || channelMeta.ChannelSetting.PassThroughBodyEnabled {
 		info.ReasoningEffort = ""
 	} else {
-		info.ReasoningEffort = reasoningEffortFromRequest(info.Request)
+		info.ReasoningEffort = reasoningEffortFromRequest(request)
 	}
 
-	// reset some fields based on channel meta
-	// 重置某些字段，例如模型名称等
-	if info.Request != nil {
-		info.Request.SetModelName(info.OriginModelName)
+	if request != nil {
+		request.SetModelName(info.OriginModelName)
 	}
 }
 
