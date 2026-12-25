@@ -13,10 +13,12 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -86,6 +88,33 @@ func TestChatPromptCountsStreamAndCapacity(t *testing.T) {
 			}
 			assert.Equal(t, 1, req.calls, "stream and retries should join the prompt once")
 		})
+	}
+}
+
+func TestLongContextChatPrecharge(t *testing.T) {
+	saved := ratio_setting.ModelRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(saved)) })
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(ratio_setting.DefaultModelRatio2JSONString()))
+
+	for _, word := range []string{" hello", " world"} {
+		text := "hello" + strings.Repeat(word, 20) + strings.Repeat(" hello", 119980)
+		c, info, req := chatCountFixture(t, true, text)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		c.Set(common.KeyLongContextCounter, common.NewLongContextCounter(1, time.Second))
+		info.UserGroup, info.UsingGroup = "default", "default"
+		req.MaxTokens = nil
+		constant.CountToken = true
+		assert.Equal(t, 120001, service.CountTextToken(text, req.Model))
+
+		meta := req.GetTokenCountMeta()
+		counts := requestTokenCounts{request: req}
+		prompt, err := counts.estimatePrompt(c, info, meta, true)
+		require.NoError(t, err)
+		assert.Equal(t, 120009, prompt) // user + 换行 + 正文 + 6 个 Chat 格式 token
+		assert.Equal(t, prompt, info.GetEstimatePromptTokens())
+		price, err := helper.ModelPriceHelper(c, info, prompt, meta)
+		require.NoError(t, err)
+		assert.Equal(t, 9000, price.QuotaToPreConsume)
 	}
 }
 
