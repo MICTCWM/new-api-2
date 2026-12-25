@@ -85,6 +85,7 @@ export default defineConfig(({ envMode }) => {
       // Remove console in production
       removeConsole: isProd ? ['log'] : false,
       buildCache: false,
+      printFileSize: process.env.VITE_SKIP_RSBUILD_FILE_SIZE !== '1',
     },
     tools: {
       rspack: {
